@@ -16,7 +16,7 @@
     },
     {
       "name": "network",
-      "desc": "Streams each moment of speech to Deepgram for live Vietnamese recognition (engine: Deepgram), or sends each finished utterance to Groq (Whisper + Llama) or Google Gemini, and sends the Vietnamese sentence text to Groq or to a keyless public translation (Google, then MyMemory) for the Korean translation.",
+      "desc": "Streams speech to Deepgram for live Vietnamese recognition, or sends utterances to Groq or Gemini, and translates Vietnamese text to Korean via Groq or public translation.",
       "whitelist": [
         "https://api.deepgram.com",
         "wss://api.deepgram.com",
