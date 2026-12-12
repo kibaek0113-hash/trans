@@ -21,9 +21,10 @@ export interface LensOptions {
 export const MINE_PREFIX = '나: '
 export const WAITING = '…'
 
-// The G2 firmware font covers Latin, Hangul and CJK punctuation. Vietnamese tone
-// marks and every other script are silently dropped by the firmware, which would
-// also break line-width math, so they never reach the container.
+// The lens is 576×288 with room for ~40 Hangul characters per line, so only the
+// Korean translation goes up. Vietnamese originals stay on the phone, and any
+// Latin-extended character that slips into a translation is dropped here rather
+// than drawn with a glyph we cannot vouch for on the hardware.
 const UNSUPPORTED = /[^\n\x20-\x7E\u00B7\u2010-\u2027\u3000-\u303F\uAC00-\uD7A3\u3130-\u318F\u1100-\u11FF\uFF01-\uFF5E]/g
 
 export function sanitizeLensText(text: string): string {

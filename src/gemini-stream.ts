@@ -78,8 +78,10 @@ export function startGeminiStream(opts: GeminiStreamOptions, h: StreamHandlers):
       segmenter.push(chunk)
     },
     setPaused(p) {
-      paused = p
+      // Send the sentence in progress before the mic closes, so pausing does
+      // not swallow what was just said.
       if (p) segmenter.flush()
+      paused = p
     },
     close() {
       segmenter.flush()
