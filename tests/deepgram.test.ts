@@ -23,6 +23,7 @@ import {
   type SocketFactory,
 } from '../src/deepgram'
 import { DEFAULT_SETTINGS, type Settings } from '../src/settings'
+import { GROQ_FAST_CHAT_MODEL } from '../src/groq'
 
 /** One fake socket: the test decides when it opens, drops or receives. */
 class FakeSocket implements DeepgramSocket {
@@ -493,6 +494,19 @@ describe('translation of a transcript line', () => {
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('https://api.groq.com/openai/v1/chat/completions')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer gsk_SAVED')
+  })
+
+  it('uses the fast model for an interim line and the saved one for the final', async () => {
+    const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED' }
+    const models: string[] = []
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      models.push((JSON.parse(String(init?.body)) as { model: string }).model)
+      return new Response(JSON.stringify({ choices: [{ message: { content: '얼마예요?' } }] }), { status: 200 })
+    })
+    const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+    await translate('Bao nhiêu tiền?', 'interim')
+    await translate('Bao nhiêu tiền?', 'final')
+    expect(models).toEqual([GROQ_FAST_CHAT_MODEL, DEFAULT_SETTINGS.groqChatModel])
   })
 
   it('translates my Korean into Vietnamese with the same key', async () => {

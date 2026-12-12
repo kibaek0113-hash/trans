@@ -17,6 +17,7 @@
 import type { GeminiResult } from './gemini'
 import {
   classify,
+  GROQ_FAST_CHAT_MODEL,
   isNoise,
   looksKorean,
   translateFree,
@@ -237,7 +238,12 @@ export function makeTextTranslator(s: Settings, fetchFn: typeof fetch = fetch): 
   const key = s.groqKey.trim()
   return (text, kind) => {
     const lang = langOf(text)
-    if (key) return translateText(text, lang, key, s.groqChatModel, kind === 'interim', fetchFn)
+    if (key) {
+      // An interim line is replaced by the sentence's final translation, so it
+      // keeps the fast model while the final sentence gets the best one.
+      const model = kind === 'interim' ? GROQ_FAST_CHAT_MODEL : s.groqChatModel
+      return translateText(text, lang, key, model, kind === 'interim', fetchFn)
+    }
     return translateFree(text, lang, fetchFn)
   }
 }
