@@ -38,6 +38,8 @@ class FakeSynth {
   voices: FakeVoice[] = [
     { name: 'Korean phone voice', lang: 'ko-KR' },
     { name: 'Vietnamese phone voice', lang: 'vi-VN' },
+    { name: 'German phone voice', lang: 'de-DE' },
+    { name: 'Russian phone voice', lang: 'ru-RU' },
   ]
   getVoices(): FakeVoice[] {
     return this.voices
@@ -158,6 +160,33 @@ describe('voice reading', () => {
     expect(() => stopSpeaking()).not.toThrow()
   })
 
+  it('speaks the selected language in its own voice (1.3.4)', () => {
+    expect(speak('Was kostet das?', 'de')).toBe(true)
+    expect(synth.spoken[0].lang).toBe('de-DE')
+    expect(synth.spoken[0].voice?.name).toBe('German phone voice')
+    synth.finishLast()
+
+    expect(speak('Сколько это стоит?', 'ru')).toBe(true)
+    expect(synth.spoken[1].lang).toBe('ru-RU')
+    expect(synth.spoken[1].voice?.name).toBe('Russian phone voice')
+    synth.finishLast()
+
+    // A language with no installed voice still speaks with the system default.
+    expect(speak('こんにちは', 'ja')).toBe(true)
+    expect(synth.spoken[2].lang).toBe('ja-JP')
+    expect(synth.spoken[2].voice).toBeNull()
+  })
+
+  it('matches Norwegian Bokmål whether the phone calls it nb or no', () => {
+    synth.voices = [{ name: 'Norsk', lang: 'nb-NO' }]
+    expect(voiceFor('no')?.name).toBe('Norsk')
+    synth.voices = [{ name: 'Norwegian', lang: 'no-NO' }]
+    expect(voiceFor('no')?.name).toBe('Norwegian')
+    synth.voices = [{ name: 'English US', lang: 'en-US' }]
+    expect(voiceFor('en')?.name).toBe('English US')
+    expect(voiceFor('de')).toBeUndefined()
+  })
+
   it('speaks a short sample from the test button', () => {
     const ko = testSpeak('ko')
     expect(ko.ok).toBe(true)
@@ -171,5 +200,23 @@ describe('voice reading', () => {
     expect(vi.message).toContain('베트남어')
     expect(synth.spoken[1].text).toBe(TTS_SAMPLES.vi)
     expect(synth.spoken[1].rate).toBe(1.1)
+  })
+
+  it('tests the selected language with a greeting in that language', () => {
+    const de = testSpeak('de')
+    expect(de.ok).toBe(true)
+    expect(de.message).toContain('독일어')
+    expect(de.message).toContain('German phone voice')
+    expect(synth.spoken[0].text).toBe(TTS_SAMPLES.de)
+    expect(synth.spoken[0].lang).toBe('de-DE')
+
+    stopSpeaking()
+    const ru = testSpeak('ru')
+    expect(ru.message).toContain('러시아어')
+    expect(synth.spoken[1].text).toBe(TTS_SAMPLES.ru)
+    // Every catalog language has a usable sample, not an empty string.
+    for (const code of ['ja', 'zh', 'th', 'ar', 'hi', 'pl', 'tr', 'cs', 'ro', 'hu', 'el', 'uk']) {
+      expect(TTS_SAMPLES[code]?.trim().length).toBeGreaterThan(0)
+    }
   })
 })

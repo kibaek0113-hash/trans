@@ -139,9 +139,11 @@ describe('requests', () => {
       response_format?: unknown
     }
     expect(req.model).toBe(GROQ_CHAT_MODEL)
-    // The finished sentence asks the best free multilingual model, not 8b.
-    expect(GROQ_CHAT_MODEL).toBe('meta-llama/llama-4-maverick-17b-128e-instruct')
-    expect(GROQ_FAST_CHAT_MODEL).toBe('llama-3.1-8b-instant')
+    // 1.3.4: Groq shut down the Llama 4 names this app used to ask for (Maverick
+    // on 2026-03-09, Scout on 2026-07-17) and llama-3.1/3.3 on 2026-08-16, so the
+    // default is the model Groq recommends instead.
+    expect(GROQ_CHAT_MODEL).toBe('openai/gpt-oss-120b')
+    expect(GROQ_FAST_CHAT_MODEL).toBe('openai/gpt-oss-20b')
     // Groq validates JSON mode server-side and rejected small models' output.
     expect(req.response_format).toBeUndefined()
     expect(req.messages[0].content).toBe(CHAT_SYSTEM)
@@ -169,6 +171,26 @@ describe('requests', () => {
       messages: { role: string; content: string }[]
     }
     expect(req.messages[1].content).toBe('Translate to Vietnamese:\n얼마예요?')
+    // The system prompt names the same target, so both halves agree.
+    expect(req.messages[0].content).toContain('spoken Vietnamese if the language is Korean')
+  })
+
+  it('follows the selected language for my Korean (1.3.4 multilingual)', () => {
+    const de = buildChatRequest('얼마예요?', 'ko', GROQ_CHAT_MODEL, false, false, false, 'de') as {
+      messages: { role: string; content: string }[]
+    }
+    expect(de.messages[1].content).toBe('Translate to German:\n얼마예요?')
+    expect(de.messages[0].content).toContain('spoken German if the language is Korean')
+    // Anything the other person says is still Korean for the wearer.
+    const fromDe = buildChatRequest('Was kostet das?', 'de', GROQ_CHAT_MODEL, false, false, false, 'de') as {
+      messages: { role: string; content: string }[]
+    }
+    expect(fromDe.messages[1].content).toBe('Translate to Korean (해요체):\nWas kostet das?')
+    // auto: my Korean becomes English, which every reader and free translator has.
+    const auto = buildChatRequest('얼마예요?', 'ko', GROQ_CHAT_MODEL, false, false, false, 'auto') as {
+      messages: { role: string; content: string }[]
+    }
+    expect(auto.messages[1].content).toBe('Translate to English:\n얼마예요?')
   })
 
   it('leaves room for a reasoning block before the sentence', () => {
@@ -587,7 +609,7 @@ describe('checkApiKey', () => {
     const chatModels: string[] = []
     const fetchFn = (async (url: string, init: RequestInit) => {
       if (url.endsWith('/models')) {
-        return models(['whisper-large-v3-turbo', 'openai/gpt-oss-20b', 'meta-llama/llama-4-scout-17b-16e-instruct'])
+        return models(['whisper-large-v3-turbo', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b'])
       }
       if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Xin chào', language: 'vi' })
       const model = (JSON.parse(String(init.body)) as { model: string }).model
@@ -596,20 +618,20 @@ describe('checkApiKey', () => {
     }) as unknown as typeof fetch
 
     const msg = await checkApiKey('gsk_pick', fetchFn)
-    expect(msg).toContain('meta-llama/llama-4-scout-17b-16e-instruct')
-    expect(suggestedChatModel('gsk_pick')).toBe('meta-llama/llama-4-scout-17b-16e-instruct')
+    expect(msg).toContain('openai/gpt-oss-120b')
+    expect(suggestedChatModel('gsk_pick')).toBe('openai/gpt-oss-120b')
 
     // The very first utterance then translates without trying a blocked name.
     const r = await translateUtterance(new Int16Array(800).fill(500), 'gsk_pick', {}, fetchFn)
     expect(r.translation).toBe('안녕하세요')
-    expect(chatModels).toEqual(['meta-llama/llama-4-scout-17b-16e-instruct'])
+    expect(chatModels).toEqual([GROQ_CHAT_MODEL])
   })
 
   it('keeps snapshots on the fast model while the sentence gets the best one', async () => {
     const used: string[] = []
     const fetchFn = (async (url: string, init: RequestInit) => {
       if (url.endsWith('/models')) {
-        return models(['whisper-large-v3-turbo', 'llama-3.1-8b-instant', 'llama-3.3-70b-versatile'])
+        return models(['whisper-large-v3-turbo', 'openai/gpt-oss-20b', 'openai/gpt-oss-120b'])
       }
       if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
       used.push((JSON.parse(String(init.body)) as { model: string }).model)
@@ -619,7 +641,7 @@ describe('checkApiKey', () => {
     await checkApiKey('gsk_fast', fetchFn)
     await translateUtterance(new Int16Array(800).fill(500), 'gsk_fast', {}, fetchFn)
     await translateUtterance(new Int16Array(800).fill(500), 'gsk_fast', { partial: true }, fetchFn)
-    expect(used).toEqual(['llama-3.3-70b-versatile', GROQ_FAST_CHAT_MODEL])
+    expect(used).toEqual([GROQ_CHAT_MODEL, GROQ_FAST_CHAT_MODEL])
   })
 
   it('says so when the key sees no usable model', async () => {
@@ -633,29 +655,27 @@ describe('model discovery', () => {
     expect(
       rankChatModels([
         'whisper-large-v3-turbo',
-        'llama-3.3-70b-versatile',
-        'llama-3.1-8b-instant',
+        'openai/gpt-oss-120b',
+        'openai/gpt-oss-20b',
         'tts-1',
         'meta-llama/llama-guard-4-12b',
-        'openai/gpt-oss-20b',
+        'gemma2-9b-it',
       ]),
-    ).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'])
-    // The best multilingual models come first, the small fast one last.
+    ).toEqual(['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'gemma2-9b-it'])
+    // The best model first, the small fast one after it, older names last.
     expect(
       rankChatModels([
-        'llama-3.1-8b-instant',
+        'openai/gpt-oss-20b',
+        'qwen/qwen3.8-27b',
         'openai/gpt-oss-120b',
-        'qwen/qwen3-32b',
-        'meta-llama/llama-4-maverick-17b-128e-instruct',
         'llama-3.3-70b-versatile',
         'gemma2-9b-it',
       ]),
     ).toEqual([
-      'llama-3.3-70b-versatile',
-      'meta-llama/llama-4-maverick-17b-128e-instruct',
-      'qwen/qwen3-32b',
       'openai/gpt-oss-120b',
-      'llama-3.1-8b-instant',
+      'qwen/qwen3.8-27b',
+      'openai/gpt-oss-20b',
+      'llama-3.3-70b-versatile',
       'gemma2-9b-it',
     ])
     expect(rankChatModels(['openai/gpt-oss-120b'])).toEqual(['openai/gpt-oss-120b'])

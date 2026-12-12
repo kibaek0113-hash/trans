@@ -7,8 +7,26 @@
 // checked twice — against the API answer and against the text itself — and
 // broadcast filler / hallucinated noise is dropped before any translation call.
 
-import type { DetectedLang, GeminiResult } from './gemini'
+import type { GeminiResult } from './gemini'
 import { toWav } from './gemini'
+import { classify, isNoise, isRepetitive, looksKorean, looksVietnamese } from './classify'
+import {
+  MY_LANG,
+  isAuto,
+  koreanTarget,
+  koreanTargetName,
+  language,
+  translatorCode,
+} from './languages'
+
+// The language my Korean becomes is part of what callers ask this module for;
+// it lives in languages.ts so the Gemini prompt can use it without a cycle.
+export { koreanTarget, koreanTargetName }
+
+// Kept as part of this module's public surface: the noise/language rules live in
+// classify.ts (the Deepgram stream needs them too) and are re-exported here so
+// every caller and test that knew them by this name still works.
+export { classify, isNoise, isRepetitive, looksKorean, looksVietnamese }
 
 export const GROQ_BASE = 'https://api.groq.com/openai/v1'
 export const GROQ_STT_MODEL = 'whisper-large-v3-turbo'
@@ -17,10 +35,15 @@ export const GROQ_STT_MODEL = 'whisper-large-v3-turbo'
  * the finished sentence on the lens reads naturally rather than word for word.
  * Projects that cannot use it are swapped to the best name they do offer
  * (`nextChatModel`), so this name is a wish, not a requirement.
+ *
+ * 1.3.4: the Llama 4 names this app shipped until 1.3.3 were shut down by Groq
+ * (Llama 4 Maverick on 2026-03-09, Scout on 2026-07-17), so the default moved to
+ * the model Groq recommends instead. The old names stay in the wish list only so
+ * an account that still has them can use them.
  */
-export const GROQ_CHAT_MODEL = 'meta-llama/llama-4-maverick-17b-128e-instruct'
+export const GROQ_CHAT_MODEL = 'openai/gpt-oss-120b'
 /** Fastest model, used for the in-progress snapshots of simultaneous mode. */
-export const GROQ_FAST_CHAT_MODEL = 'llama-3.1-8b-instant'
+export const GROQ_FAST_CHAT_MODEL = 'openai/gpt-oss-20b'
 
 /**
  * Wish list for chat models, best quality first. Groq free projects do not all
@@ -30,12 +53,14 @@ export const GROQ_FAST_CHAT_MODEL = 'llama-3.1-8b-instant'
  * sits near the bottom because it is the fallback, not the goal.
  */
 const PREFERRED_CHAT_MODELS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.6-27b',
   'llama-3.3-70b-versatile',
+  'qwen/qwen3-32b',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
   'meta-llama/llama-4-scout-17b-16e-instruct',
-  'qwen/qwen3-32b',
-  'openai/gpt-oss-120b',
-  'openai/gpt-oss-20b',
   'llama-3.1-8b-instant',
   'gemma2-9b-it',
 ]
@@ -91,7 +116,6 @@ export function suggestedChatModel(apiKey: string): string | undefined {
 
 function rememberModel(apiKey: string, kind: 'chat' | 'stt', requested: string, working: string): void {
   if (working) resolvedModels.set(`${keyId(apiKey)}|${kind}|${requested}`, working)
-  if (kind === 'chat' && working) suggestedModels.set(keyId(apiKey), working)
 }
 
 /** Chat models in the order this app would like to use them. */
@@ -127,11 +151,27 @@ export interface Transcription {
 // (`language: vi` / `progress: final` / `transcript: …`) made small models —
 // and every reasoning model, whose tokens go to its thinking block — answer
 // with an empty message, which is what left the lens on `[원문]` Vietnamese.
-export const CHAT_SYSTEM = `You are a translator. Translate the given text accurately into natural, idiomatic, everyday spoken Korean (해요체) for smart glasses (or natural spoken Vietnamese if language is Korean). When the speech-to-text text has small typos or is a broken fragment, infer what the speaker most likely meant and translate that — do not render it word for word. Keep it to one short sentence. Output ONLY the translated sentence. Never answer with an empty message.`
+/**
+ * One prompt for both directions; only the language the wearer's Korean becomes
+ * changes with the selection. The fixed half is what keeps the answer usable on
+ * a tiny lens: one short sentence, no commentary, never empty.
+ */
+export function chatSystem(targetLang = 'vi'): string {
+  const to = koreanTargetName(targetLang)
+  return `You are a translator. Translate the given text accurately into natural, idiomatic, everyday spoken Korean (해요체) for smart glasses (or natural spoken ${to} if the language is Korean). When the speech-to-text text has small typos or is a broken fragment, infer what the speaker most likely meant and translate that — do not render it word for word. Keep it to one short sentence. Output ONLY the translated sentence. Never answer with an empty message.`
+}
 
-/** How the translation target is named in the user message. */
-export function translateInstruction(lang: 'vi' | 'ko'): string {
-  return lang === 'vi' ? 'Translate to Korean (해요체):' : 'Translate to Vietnamese:'
+export const CHAT_SYSTEM = chatSystem('vi')
+
+/**
+ * How the translation target is named in the user message. English only, even
+ * though the wearer's screen is Korean: an English prompt keeps the model's own
+ * answer in the target script (kana, Cyrillic, Arabic …) instead of nudging it
+ * back toward Korean.
+ */
+export function translateInstruction(lang: string, targetLang = 'vi'): string {
+  if (lang !== MY_LANG) return 'Translate to Korean (해요체):'
+  return `Translate to ${koreanTargetName(targetLang)}:`
 }
 
 /**
@@ -145,97 +185,6 @@ export const CHAT_EMPTY_REMINDER =
 /** Added on the second try when Groq's own JSON validator rejected the first answer. */
 export const CHAT_PLAIN_REMINDER =
   'Reminder: reply with plain text only — just the translated sentence, no JSON object, no markdown.'
-
-const NOISE_PATTERNS: RegExp[] = [
-  /^thank(s| you)?[.!]*$/i,
-  /^thanks? for watching/i,
-  /^thank you for watching/i,
-  /^you$/i,
-  /^(bye+|good ?bye)[.!]*$/i,
-  /^subscribe/i,
-  /^(mbc|sbs|kbs|ebs|jtbc|ytn|tvn)[.!]*$/i,
-  /(자막|번역)\s*(제공|by|:)/i,
-  /시청해\s*주셔서\s*감사/i,
-  /^구독과\s*좋아요/,
-  /^[.\s]*$/,
-  /^[♪♫*#\-\s]+$/,
-]
-
-const VI_CHARS = /[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/i
-const KO_CHARS = /[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]/
-const CJK_CHARS = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\u0E00-\u0E7F\u0400-\u04FF]/
-
-/** Common Vietnamese syllables, used when Whisper writes without diacritics. */
-const VI_WORDS = new Set(
-  (
-    'khong duoc bao nhieu tien gia cua toi ban anh chi em cam on xin chao ' +
-    'nay kia do day nao gi sao mot hai ba bon nam sau bay tam chin muoi ' +
-    'di den an uong mua ban nha cua hang cho pho duong o trong ngoai tren duoi ' +
-    'rat qua lam the la co voi nhe a da vang phai can muon thich biet hieu ' +
-    'hom nay mai ngay gio phut thang nam tuan le trai phai tren duoi'
-  ).split(/\s+/),
-)
-
-const COUNTING = new Set(['một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín', 'mười'])
-
-export function isNoise(text: string): boolean {
-  const t = text.normalize('NFC').trim()
-  if (!t) return true
-  if (NOISE_PATTERNS.some((re) => re.test(t))) return true
-  // Whisper often answers silence with "một hai ba …" counting.
-  const words = t.toLowerCase().replace(/[.,!?]/g, '').split(/\s+/).filter(Boolean)
-  return words.length >= 2 && words.every((w) => COUNTING.has(w))
-}
-
-export function looksVietnamese(text: string): boolean {
-  return VI_CHARS.test(text)
-}
-
-export function looksKorean(text: string): boolean {
-  return KO_CHARS.test(text)
-}
-
-/** Drops repeated-token garbage Whisper emits on silence or music. */
-export function isRepetitive(text: string): boolean {
-  const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  if (words.length < 8) return false
-  const unique = new Set(words)
-  return unique.size / words.length < 0.35
-}
-
-const VI_NAMES = /^(vi|vie|vietnamese|tiếng việt|tieng viet)$/i
-const KO_NAMES = /^(ko|kor|korean|한국어|한국)$/i
-
-/**
- * Whisper's own "no speech" score above which a segment is treated as noise.
- * A film's music and effects push real dialogue to 0.6–0.85, so the cutoff sits
- * just under the range where Whisper's answer is certainly not speech.
- */
-export const NO_SPEECH_MAX = 0.85
-
-/**
- * Decides which language was spoken. Only "vi" may reach the glasses lens, so
- * anything uncertain falls to "other" (or "ko" when Hangul is present).
- */
-export function classify(text: string, language?: string, noSpeechProb?: number): DetectedLang {
-  const t = text.trim()
-  if (!t) return 'other'
-  if ((noSpeechProb ?? 0) > NO_SPEECH_MAX) return 'other'
-  if (isNoise(t) || isRepetitive(t)) return 'other'
-  if (CJK_CHARS.test(t)) return 'other'
-  if (looksKorean(t)) return 'ko'
-  const lang = (language ?? '').trim()
-  if (KO_NAMES.test(lang)) return 'ko'
-  if (looksVietnamese(t)) return 'vi'
-  if (VI_NAMES.test(lang)) return 'vi'
-  // Plain ASCII: accept it as Vietnamese only with Vietnamese evidence.
-  if (/^[\x20-\x7E]+$/.test(t)) {
-    const words = t.toLowerCase().match(/[a-z]+/g) ?? []
-    if (words.some((w) => VI_WORDS.has(w))) return 'vi'
-    return 'other'
-  }
-  return 'other'
-}
 
 export function parseTranscription(json: unknown): Transcription {
   const o = (json ?? {}) as {
@@ -252,17 +201,36 @@ export function parseTranscription(json: unknown): Transcription {
   return { text, language, noSpeechProb, avgLogprob: avg }
 }
 
-export function buildTranscriptionForm(wav: Uint8Array, model = GROQ_STT_MODEL): FormData {
+/**
+ * `language` is the code the wearer listens to, sent to Whisper as a hint.
+ *
+ * It is left out for Vietnamese and for `auto` on purpose: in the original
+ * Vietnamese mode the wearer may still say a Korean word, and forcing 'vi'
+ * would turn that into garbled Vietnamese and put it on the lens. For the other
+ * languages a hint is a real accuracy win on one short utterance, and it is
+ * dropped again whenever Korean speech must be recognised too (both-languages
+ * mode), because then the audio is not in one language.
+ */
+export function buildTranscriptionForm(
+  wav: Uint8Array,
+  model = GROQ_STT_MODEL,
+  language?: string,
+): FormData {
   const form = new FormData()
   const blob = new Blob([wav as unknown as BlobPart], { type: 'audio/wav' })
   form.append('file', blob, 'utterance.wav')
   form.append('model', model)
   form.append('response_format', 'verbose_json')
   form.append('temperature', '0')
-  // No `language` hint on purpose. In Vietnamese-only mode the wearer may still
-  // say a Korean word; forcing 'vi' would turn that into garbled Vietnamese and
-  // put it on the lens. Auto-detect plus classify() is what keeps the lens clean.
+  if (language) form.append('language', language)
   return form
+}
+
+/** The Whisper hint for a target language, or undefined to let it detect. */
+export function sttLanguageHint(targetLang: string | undefined, allowKorean: boolean): string | undefined {
+  if (allowKorean) return undefined
+  if (!targetLang || isAuto(targetLang) || targetLang === 'vi') return undefined
+  return language(targetLang).code
 }
 
 /** Room for a reasoning block plus the sentence, on one short utterance. */
@@ -280,15 +248,16 @@ export const MAX_CHAT_TOKENS = 1024
  */
 export function buildChatRequest(
   original: string,
-  lang: 'vi' | 'ko',
+  lang: string,
   model: string,
   _partial = false,
   remind = false,
   force = false,
+  targetLang = 'vi',
 ) {
   const messages = [
-    { role: 'system', content: CHAT_SYSTEM },
-    { role: 'user', content: `${translateInstruction(lang)}\n${original}` },
+    { role: 'system', content: chatSystem(targetLang) },
+    { role: 'user', content: `${translateInstruction(lang, targetLang)}\n${original}` },
   ]
   if (remind) messages.push({ role: 'system', content: CHAT_PLAIN_REMINDER })
   if (force) messages.push({ role: 'system', content: CHAT_EMPTY_REMINDER })
@@ -403,10 +372,12 @@ async function readError(res: Response): Promise<string> {
 export interface GroqOptions {
   sttModel?: string
   chatModel?: string
-  /** Translate Korean speech into Vietnamese too (both-languages mode). */
+  /** Translate Korean speech into the target language too (both-languages mode). */
   allowKorean?: boolean
   /** This audio is still being spoken; ask for a shorter, provisional answer. */
   partial?: boolean
+  /** The language the other person speaks (a catalog code, or `auto`). */
+  targetLang?: string
 }
 
 export async function transcribeAudio(
@@ -414,16 +385,17 @@ export async function transcribeAudio(
   apiKey: string,
   model = GROQ_STT_MODEL,
   fetchFn: typeof fetch = fetch,
+  languageHint?: string,
 ): Promise<Transcription> {
   const first = resolvedModels.get(`${keyId(apiKey)}|stt|${model}`) ?? model
   try {
-    const t = await transcribeOnce(pcm, apiKey, first, fetchFn)
+    const t = await transcribeOnce(pcm, apiKey, first, fetchFn, languageHint)
     rememberModel(apiKey, 'stt', model, first)
     return t
   } catch (e) {
     if (!(e instanceof GroqError) || !e.modelMissing) throw e
     const next = await nextSttModel(apiKey, fetchFn, new Set([first]))
-    const t = await transcribeOnce(pcm, apiKey, next, fetchFn)
+    const t = await transcribeOnce(pcm, apiKey, next, fetchFn, languageHint)
     rememberModel(apiKey, 'stt', model, next)
     return t
   }
@@ -434,13 +406,14 @@ async function transcribeOnce(
   apiKey: string,
   model: string,
   fetchFn: typeof fetch,
+  languageHint?: string,
 ): Promise<Transcription> {
   let res: Response
   try {
     res = await fetchFn(`${GROQ_BASE}/audio/transcriptions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}` },
-      body: buildTranscriptionForm(toWav(pcm), model),
+      body: buildTranscriptionForm(toWav(pcm), model, languageHint),
     })
   } catch {
     throw new GroqError('인터넷 연결을 확인하세요.', false)
@@ -483,13 +456,15 @@ async function nextSttModel(apiKey: string, fetchFn: typeof fetch, tried: Set<st
 
 export async function translateText(
   text: string,
-  lang: 'vi' | 'ko',
+  lang: string,
   apiKey: string,
   model = GROQ_CHAT_MODEL,
   partial = false,
   fetchFn: typeof fetch = fetch,
   /** The last answer was empty: tell the model it must translate this time. */
   force = false,
+  /** The other person's language: what my Korean becomes, and the prompt's target. */
+  targetLang = 'vi',
 ): Promise<string> {
   let current = resolvedModels.get(`${keyId(apiKey)}|chat|${model}`) ?? model
   const tried = new Set<string>()
@@ -502,7 +477,7 @@ export async function translateText(
   for (let attempt = 0; attempt < 4; attempt++) {
     tried.add(current)
     try {
-      const out = await translateOnce(text, lang, apiKey, current, partial, fetchFn, forceNext)
+      const out = await translateOnce(text, lang, apiKey, current, partial, fetchFn, forceNext, targetLang)
       rememberModel(apiKey, 'chat', model, current)
       if (out) return out
       // The model answered with nothing. A snapshot is dropped by the caller
@@ -528,7 +503,7 @@ export async function translateText(
     }
   }
   if (partial) return ''
-  return translateFree(text, lang, fetchFn)
+  return translateFree(text, lang, fetchFn, targetLang)
 }
 
 /**
@@ -538,12 +513,23 @@ export async function translateText(
  */
 export async function translateFree(
   text: string,
-  lang: 'vi' | 'ko',
+  lang: string,
   fetchFn: typeof fetch = fetch,
+  targetLang = 'vi',
 ): Promise<string> {
-  const fromGoogle = await translateWithGoogle(text, lang, fetchFn)
+  const fromGoogle = await translateWithGoogle(text, lang, fetchFn, targetLang)
   if (fromGoogle) return fromGoogle
-  return translateWithMyMemory(text, lang, fetchFn)
+  return translateWithMyMemory(text, lang, fetchFn, targetLang)
+}
+
+/**
+ * The `sl`/`tl` pair for the keyless translators. Speech in the other person's
+ * language goes to Korean; the wearer's Korean goes to the selected language
+ * (English in `auto`, which both services handle best).
+ */
+export function freePair(lang: string, targetLang = 'vi'): { sl: string; tl: string } {
+  if (lang === MY_LANG) return { sl: 'ko', tl: translatorCode(koreanTarget(targetLang)) }
+  return { sl: translatorCode(lang), tl: 'ko' }
 }
 
 /**
@@ -590,14 +576,14 @@ async function freeGet(url: string, fetchFn: typeof fetch): Promise<unknown> {
  */
 export async function translateWithGoogle(
   text: string,
-  lang: 'vi' | 'ko',
+  lang: string,
   fetchFn: typeof fetch = fetch,
+  targetLang = 'vi',
 ): Promise<string> {
   const q = text.trim()
   if (!q) return ''
-  const source = lang
-  const target = lang === 'vi' ? 'ko' : 'vi'
-  const url = `${GOOGLE_TRANSLATE_URL}?client=gtx&sl=${source}&tl=${target}&dt=t&q=${encodeURIComponent(q)}`
+  const { sl, tl } = freePair(lang, targetLang)
+  const url = `${GOOGLE_TRANSLATE_URL}?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(q)}`
   const json = await freeGet(url, fetchFn)
   if (!Array.isArray(json) || !Array.isArray(json[0])) return ''
   const pieces = (json[0] as unknown[])
@@ -613,12 +599,14 @@ export async function translateWithGoogle(
  */
 export async function translateWithMyMemory(
   text: string,
-  lang: 'vi' | 'ko',
+  lang: string,
   fetchFn: typeof fetch = fetch,
+  targetLang = 'vi',
 ): Promise<string> {
   const q = text.trim()
   if (!q) return ''
-  const pair = lang === 'vi' ? 'vi|ko' : 'ko|vi'
+  const { sl, tl } = freePair(lang, targetLang)
+  const pair = `${sl}|${tl}`
   const url = `${MYMEMORY_URL}?q=${encodeURIComponent(q)}&langpair=${encodeURIComponent(pair)}`
   const json = (await freeGet(url, fetchFn)) as {
     responseData?: { translatedText?: unknown }
@@ -639,21 +627,22 @@ export async function translateWithMyMemory(
 
 async function translateOnce(
   text: string,
-  lang: 'vi' | 'ko',
+  lang: string,
   apiKey: string,
   model: string,
   partial: boolean,
   fetchFn: typeof fetch,
   force = false,
+  targetLang = 'vi',
 ): Promise<string> {
-  const first = await postChat(text, lang, apiKey, model, partial, fetchFn, false, force)
+  const first = await postChat(text, lang, apiKey, model, partial, fetchFn, false, force, targetLang)
   if (first.ok) return parseChat(await first.json().catch(() => ({})))
   const failure = await readError(first)
   if (!isJsonValidateFailure(first.status, failure)) throw describeGroqError(first.status, failure)
   // Groq's validator refused the generation. Nothing here asked for JSON, so the
   // whole call is repeated once with the plain-text rule spelled out again
   // instead of failing the utterance in front of the traveler.
-  const retry = await postChat(text, lang, apiKey, model, partial, fetchFn, true, force)
+  const retry = await postChat(text, lang, apiKey, model, partial, fetchFn, true, force, targetLang)
   if (retry.ok) return parseChat(await retry.json().catch(() => ({})))
   throw describeGroqError(retry.status, await readError(retry))
 }
@@ -661,19 +650,20 @@ async function translateOnce(
 /** POSTs one chat/completions call; a dead connection becomes a Korean error. */
 async function postChat(
   text: string,
-  lang: 'vi' | 'ko',
+  lang: string,
   apiKey: string,
   model: string,
   partial: boolean,
   fetchFn: typeof fetch,
   remind = false,
   force = false,
+  targetLang = 'vi',
 ): Promise<Response> {
   try {
     return await fetchFn(`${GROQ_BASE}/chat/completions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildChatRequest(text, lang, model, partial, remind, force)),
+      body: JSON.stringify(buildChatRequest(text, lang, model, partial, remind, force, targetLang)),
     })
   } catch {
     throw new GroqError('인터넷 연결을 확인하세요.', false)
@@ -682,8 +672,8 @@ async function postChat(
 
 /**
  * One utterance in, language + transcript + translation out.
- * Recognises, classifies, and only then translates — a non-Vietnamese
- * utterance never reaches the lens and costs no second request.
+ * Recognises, classifies, and only then translates — speech in a language the
+ * wearer is not listening to never reaches the lens and costs no second request.
  */
 export async function translateUtterance(
   pcm: Int16Array,
@@ -691,14 +681,21 @@ export async function translateUtterance(
   opts: GroqOptions = {},
   fetchFn: typeof fetch = fetch,
 ): Promise<GeminiResult> {
-  const stt = await transcribeAudio(pcm, apiKey, opts.sttModel ?? GROQ_STT_MODEL, fetchFn)
-  const language = classify(stt.text, stt.language, stt.noSpeechProb)
+  const targetLang = opts.targetLang ?? 'vi'
+  const stt = await transcribeAudio(
+    pcm,
+    apiKey,
+    opts.sttModel ?? GROQ_STT_MODEL,
+    fetchFn,
+    sttLanguageHint(targetLang, opts.allowKorean === true),
+  )
+  const language = classify(stt.text, stt.language, stt.noSpeechProb, targetLang)
   const original = stt.text.trim()
   if (language === 'other') {
-    // Keep recognisable non-Vietnamese speech on the phone log only.
+    // Keep recognisable but unwanted speech on the phone log only.
     return { language: 'other', original: original.slice(0, 120), translation: '' }
   }
-  if (language === 'ko' && !opts.allowKorean) return { language: 'ko', original, translation: '' }
+  if (language === MY_LANG && !opts.allowKorean) return { language, original, translation: '' }
   // Snapshots use the fastest model; the finished sentence gets the accurate one.
   const chatModel = opts.partial ? GROQ_FAST_CHAT_MODEL : (opts.chatModel ?? GROQ_CHAT_MODEL)
   // translateText already reasks an empty answer (same model with the reminder,
@@ -711,8 +708,10 @@ export async function translateUtterance(
     chatModel,
     opts.partial ?? false,
     fetchFn,
+    false,
+    targetLang,
   )
-  if (language === 'vi' && !translation) {
+  if (language !== MY_LANG && !translation) {
     // Snapshots may pass empty (the stream skips them); a finished sentence may
     // not: show the transcript itself rather than letting the lens sit at "…".
     if (opts.partial) return { language, original, translation: '' }
@@ -730,6 +729,9 @@ export async function checkApiKey(apiKey: string, fetchFn: typeof fetch = fetch)
   // Remember what this key can use, so the first utterance translates with a
   // model the account really has instead of failing once on a blocked name.
   if (chat[0]) {
+    // The settings screen names the best model this key offers, not the one the
+    // snapshots borrow, so it is recorded once here.
+    suggestedModels.set(keyId(apiKey), chat[0])
     rememberModel(apiKey, 'chat', GROQ_CHAT_MODEL, chat[0])
     // Snapshots stay on the fast model while the key offers it; only when it
     // does not do they borrow the best model instead.

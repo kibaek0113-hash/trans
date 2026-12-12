@@ -45,17 +45,38 @@ describe('parseSettings', () => {
 
   it('starts voice reading switched off, on the phone TTS voices', () => {
     expect(DEFAULT_SETTINGS.ttsKo).toBe(false)
-    expect(DEFAULT_SETTINGS.ttsVi).toBe(false)
+    expect(DEFAULT_SETTINGS.ttsTarget).toBe(false)
     expect(DEFAULT_SETTINGS.ttsRate).toBe(1.05)
-    const on = parseSettings(JSON.stringify({ ttsKo: true, ttsVi: true, ttsRate: 1.2 }))
+    const on = parseSettings(JSON.stringify({ ttsKo: true, ttsTarget: true, ttsRate: 1.2 }))
     expect(on.ttsKo).toBe(true)
-    expect(on.ttsVi).toBe(true)
+    expect(on.ttsTarget).toBe(true)
     expect(on.ttsRate).toBe(1.2)
     // The old autoSpeak switch also turned on Korean recognition, so it does
     // not silently switch the new voice reading on.
-    expect(parseSettings(JSON.stringify({ autoSpeak: true })).ttsVi).toBe(false)
+    expect(parseSettings(JSON.stringify({ autoSpeak: true })).ttsTarget).toBe(false)
     // The wearer's old reading speed is still their choice.
     expect(parseSettings(JSON.stringify({ speechRate: 0.8 })).ttsRate).toBe(0.8)
+  })
+
+  it('listens to Vietnamese by default and to whatever is chosen afterwards', () => {
+    // 1.3.4: an upgraded install must behave exactly as the Vietnamese build did.
+    expect(DEFAULT_SETTINGS.targetLang).toBe('vi')
+    expect(parseSettings(JSON.stringify({ engine: 'groq', groqKey: 'gsk_1' })).targetLang).toBe('vi')
+    expect(parseSettings(JSON.stringify({ targetLang: 'de' })).targetLang).toBe('de')
+    expect(parseSettings(JSON.stringify({ targetLang: 'ru' })).targetLang).toBe('ru')
+    expect(parseSettings(JSON.stringify({ targetLang: 'auto' })).targetLang).toBe('auto')
+    // A code this build does not know falls back to Vietnamese rather than
+    // leaving recognition pointed at nothing.
+    expect(parseSettings(JSON.stringify({ targetLang: 'xx' })).targetLang).toBe('vi')
+    expect(parseSettings(JSON.stringify({ targetLang: 42 })).targetLang).toBe('vi')
+  })
+
+  it('carries a saved ttsVi over to ttsTarget, the same wish in 1.3.4', () => {
+    expect(parseSettings(JSON.stringify({ ttsVi: true })).ttsTarget).toBe(true)
+    expect(parseSettings(JSON.stringify({ ttsVi: false })).ttsTarget).toBe(false)
+    // A saved ttsTarget wins when both are present.
+    expect(parseSettings(JSON.stringify({ ttsTarget: false, ttsVi: true })).ttsTarget).toBe(false)
+    expect(parseSettings(JSON.stringify({ ttsTarget: true, ttsVi: false })).ttsTarget).toBe(true)
   })
 
   it('keeps valid values and repairs invalid ones', () => {
@@ -99,7 +120,13 @@ describe('parseSettings', () => {
     expect(parseSettings(JSON.stringify({ groqChatModel: 'llama-3.1-8b-instant' })).groqChatModel).toBe(
       DEFAULT_SETTINGS.groqChatModel,
     )
-    expect(DEFAULT_SETTINGS.groqChatModel).toBe('meta-llama/llama-4-maverick-17b-128e-instruct')
+    // 1.3.4: Groq shut both Llama 4 names down (Maverick 2026-03-09, Scout
+    // 2026-07-17), so 1.3.3's saved default moves to the current one too.
+    expect(DEFAULT_SETTINGS.groqChatModel).toBe('openai/gpt-oss-120b')
+    expect(
+      parseSettings(JSON.stringify({ groqChatModel: 'meta-llama/llama-4-maverick-17b-128e-instruct' }))
+        .groqChatModel,
+    ).toBe(DEFAULT_SETTINGS.groqChatModel)
     // A model the user typed themselves is left alone.
     expect(parseSettings(JSON.stringify({ groqChatModel: 'openai/gpt-oss-20b' })).groqChatModel).toBe(
       'openai/gpt-oss-20b',

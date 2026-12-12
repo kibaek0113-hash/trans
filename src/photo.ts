@@ -19,14 +19,73 @@ export function fitSize(
   }
 }
 
-interface LoadedImage {
+export interface LoadedImage {
   source: CanvasImageSource
   width: number
   height: number
   cleanup: () => void
 }
 
-async function loadImage(file: Blob): Promise<LoadedImage> {
+/**
+ * Reads the file as a `data:` URL. This is the fallback for a WebView where
+ * `URL.createObjectURL` is missing, throws, or hands back a URL the <img> cannot
+ * load — which happens on some Android WebViews straight after the camera
+ * activity returns. A data URL has no lifetime to lose.
+ */
+export function readAsDataUrl(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const Reader = (globalThis as { FileReader?: typeof FileReader }).FileReader
+    if (typeof Reader !== 'function') {
+      reject(new Error('사진을 읽지 못했습니다. 다른 사진을 선택해 주세요.'))
+      return
+    }
+    try {
+      const reader = new Reader()
+      reader.onload = () => {
+        const out = typeof reader.result === 'string' ? reader.result : ''
+        if (out) resolve(out)
+        else reject(new Error('사진을 읽지 못했습니다. 다른 사진을 선택해 주세요.'))
+      }
+      reader.onerror = () => reject(new Error('사진을 읽지 못했습니다. 다른 사진을 선택해 주세요.'))
+      reader.onabort = () => reject(new Error('사진 읽기가 취소되었습니다. 다시 선택해 주세요.'))
+      reader.readAsDataURL(file)
+    } catch {
+      reject(new Error('사진을 읽지 못했습니다. 다른 사진을 선택해 주세요.'))
+    }
+  })
+}
+
+/** Loads an <img> from a URL or data URL and reports its real size. */
+function imageFromSrc(src: string, revoke?: () => void): Promise<LoadedImage> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image()
+    el.onload = () => resolve(el)
+    el.onerror = () => reject(new Error('사진을 열지 못했습니다. 다른 사진을 선택해 주세요.'))
+    el.src = src
+  })
+    .then((img) => {
+      if (!(img.naturalWidth > 0) || !(img.naturalHeight > 0)) {
+        throw new Error('사진 크기를 읽지 못했습니다. 다른 사진을 선택해 주세요.')
+      }
+      return {
+        source: img,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        cleanup: () => revoke?.(),
+      }
+    })
+    .catch((e: unknown) => {
+      revoke?.()
+      throw e
+    })
+}
+
+/**
+ * Decodes the chosen file into something `drawImage` accepts. Three routes, most
+ * efficient first, because each one fails on some Android WebView:
+ * `createImageBitmap`, an object URL, then a `data:` URL read by FileReader.
+ */
+export async function loadImage(file: Blob): Promise<LoadedImage> {
   const createBitmap = (globalThis as { createImageBitmap?: typeof createImageBitmap }).createImageBitmap
   if (typeof createBitmap === 'function') {
     try {
@@ -41,30 +100,29 @@ async function loadImage(file: Blob): Promise<LoadedImage> {
       }
       bitmap.close?.()
     } catch {
-      /* the <img> path below works in every WebView */
+      /* the <img> paths below work in every WebView */
     }
   }
-  const url = URL.createObjectURL(file)
+
+  // Object URL first (no base64 in memory for a 12 MP shot) …
+  let objectUrl = ''
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image()
-      el.onload = () => resolve(el)
-      el.onerror = () => reject(new Error('사진을 열지 못했습니다. 다른 사진을 선택해 주세요.'))
-      el.src = url
-    })
-    if (!(img.naturalWidth > 0) || !(img.naturalHeight > 0)) {
-      throw new Error('사진 크기를 읽지 못했습니다. 다른 사진을 선택해 주세요.')
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      objectUrl = URL.createObjectURL(file)
     }
-    return {
-      source: img,
-      width: img.naturalWidth,
-      height: img.naturalHeight,
-      cleanup: () => URL.revokeObjectURL(url),
-    }
-  } catch (e) {
-    URL.revokeObjectURL(url)
-    throw e
+  } catch {
+    objectUrl = ''
   }
+  if (objectUrl) {
+    try {
+      return await imageFromSrc(objectUrl, () => URL.revokeObjectURL(objectUrl))
+    } catch {
+      /* … then the data URL, which some Android WebViews need to decode a file */
+    }
+  }
+
+  const dataUrl = await readAsDataUrl(file)
+  return imageFromSrc(dataUrl)
 }
 
 /** Downscales the chosen photo and returns a `data:image/jpeg;base64,…` URL. */

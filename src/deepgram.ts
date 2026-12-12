@@ -15,17 +15,17 @@
 // Sec-WebSocket-Protocol header: new WebSocket(url, ['token', apiKey]).
 
 import type { GeminiResult } from './gemini'
-import {
-  classify,
-  GROQ_FAST_CHAT_MODEL,
-  isNoise,
-  looksKorean,
-  translateFree,
-  translateText,
-} from './groq'
+import { GROQ_FAST_CHAT_MODEL, translateFree, translateText } from './groq'
+import { classify, langOf, usableTranscript } from './classify'
+import { deepgramLanguage, deepgramModelFor, isAuto } from './languages'
 import type { Mode, Settings } from './settings'
 import type { StreamHandlers, TranslationStream } from './stream'
 import { SAMPLE_RATE, type ListenScene } from './vad'
+
+// `usableTranscript` and `langOf` now live in classify.ts, where the utterance
+// engines use them too; they are re-exported here because this module is where
+// the live-stream tests have always found them.
+export { usableTranscript, langOf, classify }
 
 export const DEEPGRAM_WS_URL = 'wss://api.deepgram.com/v1/listen'
 export const DEEPGRAM_PROJECTS_URL = 'https://api.deepgram.com/v1/projects'
@@ -138,22 +138,34 @@ export interface ListenConfig {
 }
 
 /**
- * Vietnamese-only mode asks for the monolingual Vietnamese model, which has the
- * best tone resolution. When the wearer's Korean also has to be recognised —
- * "my Korean too" mode, or the advanced switch that prints their Korean on the
- * lens — nova-3 multilingual is asked for with both languages hinted; the
- * transcript's script then tells the two apart. Nova-2 has no Vietnamese
- * monolingual streaming model with `multi`, so it keeps `vi`.
+ * A chosen language asks for its own monolingual model, which is the most
+ * accurate (and keeps Vietnamese exactly as 1.3.3 ran it: `language=vi` on
+ * nova-3). Two cases need nova-3's multilingual model instead:
+ *
+ * - `auto`: the wearer did not say what they will hear, so `language=multi`
+ *   lets Deepgram detect it and the transcript's script names it afterwards.
+ * - the wearer's Korean also has to be recognised — "my Korean too" mode, or the
+ *   switch that prints their Korean / reads it aloud — so both languages are
+ *   hinted and the script tells the two apart. Nova-2's `multi` is Spanish +
+ *   English only, so there it stays on the target language.
  */
 export function listenConfig(
   mode: Mode = 'vnOnly',
   model = DEEPGRAM_MODEL,
   hearKorean = false,
+  targetLang = 'vi',
 ): ListenConfig {
-  if ((mode === 'both' || hearKorean) && model === DEEPGRAM_MODEL) {
-    return { model, language: 'multi', languageHint: ['vi', 'ko'] }
+  const target = deepgramLanguage(targetLang)
+  const multilingual = isAuto(targetLang) || mode === 'both' || hearKorean
+  if (multilingual && model === DEEPGRAM_MODEL) {
+    const hints = isAuto(targetLang) ? (hearKorean || mode === 'both' ? ['ko'] : []) : [target, 'ko']
+    return { model, language: 'multi', languageHint: hints }
   }
-  return { model, language: 'vi', languageHint: [] }
+  if (multilingual && model !== DEEPGRAM_MODEL) {
+    // nova-2 cannot do this combination: ask for the language on its own.
+    return { model, language: isAuto(targetLang) ? 'en' : target, languageHint: [] }
+  }
+  return { model: deepgramModelFor(targetLang, model), language: target, languageHint: [] }
 }
 
 // ── Messages ────────────────────────────────────────────────────────────────
@@ -221,30 +233,6 @@ export function parseDeepgramMessage(raw: unknown): DeepgramEvent | null {
   return { kind: 'other' }
 }
 
-/** Which side said it, from the script of the transcript. */
-export function langOf(text: string): 'vi' | 'ko' {
-  return looksKorean(text) ? 'ko' : 'vi'
-}
-
-/**
- * Is this transcript worth a translation? Empty text, room noise, a very low
- * confidence segment and any non-Vietnamese hallucination are dropped here, so
- * they cost no request and never reach the lens.
- */
-export function usableTranscript(
-  text: string,
-  confidence = 1,
-  minConfidence = MIN_CONFIDENCE,
-): boolean {
-  const t = text.normalize('NFC').trim()
-  if (t.length < 2) return false
-  if (confidence < minConfidence) return false
-  if (isNoise(t)) return false
-  // Hangul passes (the wearer, in both-languages mode); English, Chinese, Thai
-  // and "thank you" style filler do not.
-  return classify(t, 'vi') !== 'other'
-}
-
 // ── Translation of a transcript line ────────────────────────────────────────
 
 export type TextTranslator = (text: string, kind: 'final' | 'interim') => Promise<string>
@@ -256,15 +244,16 @@ export type TextTranslator = (text: string, kind: 'final' | 'interim') => Promis
  */
 export function makeTextTranslator(s: Settings, fetchFn: typeof fetch = fetch): TextTranslator {
   const key = s.groqKey.trim()
+  const target = s.targetLang
   return (text, kind) => {
-    const lang = langOf(text)
+    const lang = langOf(text, target)
     if (key) {
       // An interim line is replaced by the sentence's final translation, so it
       // keeps the fast model while the final sentence gets the best one.
       const model = kind === 'interim' ? GROQ_FAST_CHAT_MODEL : s.groqChatModel
-      return translateText(text, lang, key, model, kind === 'interim', fetchFn)
+      return translateText(text, lang, key, model, kind === 'interim', fetchFn, false, target)
     }
-    return translateFree(text, lang, fetchFn)
+    return translateFree(text, lang, fetchFn, target)
   }
 }
 
@@ -345,6 +334,8 @@ function probeSocket(key: string, makeSocket: SocketFactory, timeoutMs: number):
 export interface DeepgramStreamOptions {
   apiKey: string
   mode?: Mode
+  /** The language the other person speaks (a catalog code, or `auto`). */
+  targetLang?: string
   /** The wearer's own Korean must be recognised too (lens shows their Korean). */
   hearKorean?: boolean
   /** Conversation or broadcast: how low a transcript may score and still count. */
@@ -393,6 +384,7 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
   const minConf = minConfidenceFor(opts.scene ?? 'conversation')
   let model = opts.model?.trim() || DEEPGRAM_MODEL
   let triedFallbackModel = false
+  const target = opts.targetLang?.trim() || 'vi'
 
   let socket: DeepgramSocket | null = null
   let failedConnects = 0
@@ -418,7 +410,7 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
   let cooldownUntil = 0
 
   function config(): ListenConfig {
-    return listenConfig(opts.mode ?? 'vnOnly', model, opts.hearKorean === true)
+    return listenConfig(opts.mode ?? 'vnOnly', model, opts.hearKorean === true, target)
   }
 
   function sendControl(type: 'KeepAlive' | 'CloseStream' | 'Finalize'): void {
@@ -576,15 +568,15 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
       return
     }
     if (!text || !k) return
-    if (!usableTranscript(text, ev.confidence, minConf)) return
+    if (!usableTranscript(text, ev.confidence, minConf, target)) return
     interim(k, text)
   }
 
   /** Commits a finished segment in speaking order, after its translation. */
   function commitFinal(k: string, text: string, confidence: number): void {
     if (closed || fatal) return
-    const usable = !!text && usableTranscript(text, confidence, minConf)
-    const language = usable ? langOf(text) : 'other'
+    const usable = !!text && usableTranscript(text, confidence, minConf, target)
+    const language = usable ? langOf(text, target) : 'other'
     if (committed.size > 200) committed.clear()
     committed.add(k)
     inFlight++
@@ -605,8 +597,8 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
         const msg = messageOf(out.e)
         if (isRateLimit(msg)) cooldownUntil = now() + 15000
         h.onStatus('error', msg)
-        // The Vietnamese line is still worth keeping on the phone.
-        h.onFinal({ language: 'vi', original: text, translation: '' }, k)
+        // The original line is still worth keeping on the phone.
+        h.onFinal({ language: langOf(text, target), original: text, translation: '' }, k)
         return
       }
       const result: GeminiResult = { language, original: text, translation: out.translation }
@@ -632,7 +624,7 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
         if (closed || paused || !translation) return
         // The sentence may have ended while this request was out.
         if (committed.has(k) || key !== k) return
-        h.onInterim?.({ language: langOf(text), original: text, translation }, k)
+        h.onInterim?.({ language: langOf(text, target), original: text, translation }, k)
       },
       (e: unknown) => {
         interimInFlight = false

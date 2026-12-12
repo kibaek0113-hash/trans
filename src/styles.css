@@ -527,3 +527,47 @@ input[type='range'] {
 [hidden] {
   display: none !important;
 }
+
+/* 상대방 언어: the first card on the screen, so switching language is one tap. */
+.card.lang select {
+  font-size: 17px;
+  font-weight: 600;
+  padding: 12px 14px;
+  min-height: 48px;
+}
+
+.card.lang .pill {
+  flex: none;
+}
+
+.card.lang #target-note {
+  margin: 8px 0 0;
+}
+
+/* A photo failure shows its reason here, in full, instead of a one-word pill. */
+#photo-error {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 122, 107, 0.45);
+  background: rgba(255, 122, 107, 0.1);
+  color: #ffd9d4;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.card.photo .row {
+  gap: 8px;
+}
+
+.card.photo .row .photo-btn {
+  flex: 1 1 auto;
+}
+
+/* Only the Korean line goes to the lens for a script the G2 font lacks. */
+#order-seg[data-off='true'] {
+  opacity: 0.45;
+  pointer-events: none;
+}

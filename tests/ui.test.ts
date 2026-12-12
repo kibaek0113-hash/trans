@@ -17,14 +17,17 @@ import {
   setScene,
   setLensOptions,
   setPauseButton,
+  setTarget,
   setPhotoStatus,
   setStatus,
   setTtsOptions,
   showGroqChatModel,
   showKeyCheck,
   showPhotoResult,
+  showPhotoError,
   showTtsTest,
 } from '../src/ui'
+import { LANGUAGES } from '../src/languages'
 
 const html = readFileSync(join(process.cwd(), 'index.html'), 'utf8')
 const bodyHtml = html
@@ -39,6 +42,7 @@ function mount(overrides: Partial<Settings> = {}) {
     onMode: vi.fn(),
     onMicChange: vi.fn(),
     onScene: vi.fn(),
+    onTarget: vi.fn(),
     onLens: vi.fn(),
     onTts: vi.fn(),
     onTtsTest: vi.fn(),
@@ -58,6 +62,20 @@ beforeAll(() => {
 })
 
 describe('phone screen', () => {
+  it('finds every element the screen code looks up in index.html', () => {
+    // A renamed or deleted id fails on the phone with a blank screen, so every
+    // selector ui.ts uses is checked against the real markup here.
+    mount()
+    const source = readFileSync(join(process.cwd(), 'src/ui.ts'), 'utf8')
+    const ids = new Set<string>()
+    for (const m of source.matchAll(/\$<[^>]*>\('#([\w-]+)'\)/g)) ids.add(m[1])
+    for (const m of source.matchAll(/\$\('#([\w-]+)'\)/g)) ids.add(m[1])
+    for (const m of source.matchAll(/getElementById\('([\w-]+)'\)/g)) ids.add(m[1])
+    expect(ids.size).toBeGreaterThan(20)
+    const missing = [...ids].filter((id) => !document.getElementById(id))
+    expect(missing).toEqual([])
+  })
+
   it('starts in the Vietnamese-only mode', () => {
     mount()
     expect(document.querySelector('#mode-vn')?.getAttribute('aria-selected')).toBe('true')
@@ -341,6 +359,7 @@ describe('phone screen', () => {
       onMode: vi.fn(),
       onMicChange: vi.fn(),
       onScene: vi.fn(),
+      onTarget: vi.fn(),
       onLens: vi.fn(),
       onTts: vi.fn(),
       onTtsTest: vi.fn(),
@@ -366,11 +385,11 @@ describe('phone screen', () => {
 
     ko.checked = true
     ko.dispatchEvent(new Event('change'))
-    expect(handlers.onTts).toHaveBeenCalledWith(expect.objectContaining({ ttsKo: true, ttsVi: false }))
+    expect(handlers.onTts).toHaveBeenCalledWith(expect.objectContaining({ ttsKo: true, ttsTarget: false }))
 
     vi.checked = true
     vi.dispatchEvent(new Event('change'))
-    expect(handlers.onTts).toHaveBeenLastCalledWith(expect.objectContaining({ ttsKo: true, ttsVi: true }))
+    expect(handlers.onTts).toHaveBeenLastCalledWith(expect.objectContaining({ ttsKo: true, ttsTarget: true }))
 
     rate.value = '1.3'
     rate.dispatchEvent(new Event('change'))
@@ -385,7 +404,7 @@ describe('phone screen', () => {
     document.querySelector<HTMLButtonElement>('#tts-test-vi')!.click()
     expect(handlers.onTtsTest).toHaveBeenCalledWith('vi')
 
-    setTtsOptions({ ...DEFAULT_SETTINGS, ttsKo: true, ttsVi: false, ttsRate: 0.9 })
+    setTtsOptions({ ...DEFAULT_SETTINGS, ttsKo: true, ttsTarget: false, ttsRate: 0.9 })
     expect(ko.checked).toBe(true)
     expect(vi.checked).toBe(false)
     expect(rate.value).toBe('0.9')
@@ -431,5 +450,79 @@ describe('phone screen', () => {
     const click = vi.spyOn(input, 'click')
     document.querySelector<HTMLButtonElement>('#photo-btn')!.click()
     expect(click).toHaveBeenCalled()
+  })
+
+  it('offers a second, capture-free input so the album never leaves the WebView', () => {
+    mount()
+    const album = document.querySelector<HTMLInputElement>('#album-input')!
+    expect(album.accept).toBe('image/*')
+    // No capture: this one opens the gallery, which cannot restart the WebView.
+    expect(album.getAttribute('capture')).toBeNull()
+    const click = vi.spyOn(album, 'click')
+    document.querySelector<HTMLButtonElement>('#album-btn')!.click()
+    expect(click).toHaveBeenCalled()
+    expect(document.querySelector('#album-btn')?.textContent).toContain('앨범')
+  })
+
+  it('shows the exact reason a photo failed, not just a pill', () => {
+    mount()
+    showPhotoResult('Phở bò', '쌀국수')
+    expect(document.querySelector<HTMLElement>('#photo-result')!.hidden).toBe(false)
+    showPhotoError('Groq: 이 사진 번역 모델을 쓸 수 없습니다 (HTTP 404: model_not_found)')
+    const box = document.querySelector<HTMLElement>('#photo-error')!
+    expect(box.hidden).toBe(false)
+    expect(box.textContent).toContain('HTTP 404')
+    expect(box.textContent).toContain('model_not_found')
+    // A stale result must not sit next to the failure.
+    expect(document.querySelector<HTMLElement>('#photo-result')!.hidden).toBe(true)
+    showPhotoResult('Phở bò', '쌀국수')
+    expect(box.hidden).toBe(true)
+  })
+
+  it('offers every language in one dropdown at the top, Vietnamese selected', () => {
+    mount()
+    const select = document.querySelector<HTMLSelectElement>('#set-target')!
+    const values = [...select.querySelectorAll('option')].map((o) => o.value)
+    expect(values).toEqual(LANGUAGES.map((l) => l.code))
+    expect(select.value).toBe('vi')
+    expect(select.querySelector('optgroup')?.label).toBe('자동')
+    expect(document.querySelector('#target-pill')?.textContent).toContain('베트남어')
+    expect(select.querySelector<HTMLOptionElement>('option[value="auto"]')?.textContent).toContain(
+      '자동 감지',
+    )
+  })
+
+  it('switches the whole screen to the chosen language with one change', () => {
+    const { handlers } = mount()
+    const select = document.querySelector<HTMLSelectElement>('#set-target')!
+    select.value = 'de'
+    select.dispatchEvent(new Event('change'))
+    expect(handlers.onTarget).toHaveBeenCalledWith('de')
+    expect(document.querySelector('#target-pill')?.textContent).toContain('독일어')
+    expect(document.querySelector('#target-note')?.textContent).toContain('독일어')
+    expect(document.querySelector('#tts-ko-label')?.textContent).toContain('독일어')
+    expect(document.querySelector('#tts-target-label')?.textContent).toContain('독일어')
+    expect(document.querySelector('#tts-test-vi')?.textContent).toContain('독일어')
+    expect(document.querySelector('#show-title')?.textContent).toContain('독일어')
+    expect(document.querySelector('#order-vi-ko-label')?.textContent).toContain('독일어')
+    expect(document.querySelector('#mode-desc')?.textContent).toContain('독일어')
+    // A Latin script may go on the lens, so the order switch stays usable.
+    expect(document.querySelector('#order-seg')?.getAttribute('data-off')).toBe('false')
+    expect(document.querySelector('#lens-note')?.textContent).toContain('독일어 원문이 먼저')
+    // Picking the same language again is not a restart.
+    const calls = handlers.onTarget.mock.calls.length
+    select.dispatchEvent(new Event('change'))
+    expect(handlers.onTarget.mock.calls.length).toBe(calls)
+  })
+
+  it('tells the wearer the lens will carry Korean only for a script it lacks', () => {
+    mount()
+    setTarget('ru')
+    expect(document.querySelector('#lens-note')?.textContent).toContain('한국어 번역만')
+    expect(document.querySelector('#lens-note')?.textContent).toContain('러시아어')
+    expect(document.querySelector('#order-seg')?.getAttribute('data-off')).toBe('true')
+    // Vietnamese is lens-safe, so both lines come back.
+    setLensOptions({ ...DEFAULT_SETTINGS, targetLang: 'vi' })
+    expect(document.querySelector('#order-seg')?.getAttribute('data-off')).toBe('false')
   })
 })

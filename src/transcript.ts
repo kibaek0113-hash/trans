@@ -1,19 +1,24 @@
 // Keeps the conversation as a simple ordered list of utterances.
 // Every engine result becomes one entry; the lens renderer decides which
-// entries are allowed on the glasses (Vietnamese only, by default).
+// entries are allowed on the glasses (the other person's speech and, when
+// asked, the wearer's own).
 //
 // Simultaneous mode updates one entry while it is spoken: setLive() fills the
 // provisional translation, commit() replaces it with the finished one.
 
-export type Lang = 'vi' | 'ko' | 'other'
+/** `ko` for the wearer, a catalog code for the other person, `other` for noise. */
+export type Lang = string
+
+export const MY_LANG = 'ko'
+export const NOISE_LANG = 'other'
 
 export interface Utterance {
   id: number
-  /** Language actually spoken. `vi` = the other person, `ko` = the wearer. */
+  /** Language actually spoken. `ko` = the wearer, `other` = noise, else a code. */
   lang: Lang
   /** What was said, in its own script (empty for unidentifiable noise). */
   original: string
-  /** Korean for `vi`, Vietnamese for `ko`, empty otherwise. */
+  /** Korean for the other person's speech, the target language for my Korean. */
   translation: string
   /** Timestamp, for the phone log. */
   at: number
@@ -113,18 +118,24 @@ export class Transcript {
     this.live.clear()
   }
 
-  /** Newest entry that came from the other person (Vietnamese). */
-  lastVietnamese(): Utterance | undefined {
+  /** Newest entry that came from the other person, in Korean. */
+  lastOther(): Utterance | undefined {
     for (let i = this.list.length - 1; i >= 0; i--) {
-      if (this.list[i].lang === 'vi' && this.list[i].translation) return this.list[i]
+      const u = this.list[i]
+      if (u.lang !== MY_LANG && u.lang !== NOISE_LANG && u.translation) return u
     }
     return undefined
+  }
+
+  /** @deprecated 1.3.3 name, when the other side could only be Vietnamese. */
+  lastVietnamese(): Utterance | undefined {
+    return this.lastOther()
   }
 
   /** Newest entry that came from the wearer (Korean). */
   lastKorean(): Utterance | undefined {
     for (let i = this.list.length - 1; i >= 0; i--) {
-      if (this.list[i].lang === 'ko') return this.list[i]
+      if (this.list[i].lang === MY_LANG) return this.list[i]
     }
     return undefined
   }

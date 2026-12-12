@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildPrompt,
   buildRequest,
   checkApiKey,
   describeGeminiError,
@@ -33,20 +34,38 @@ describe('toWav', () => {
 })
 
 describe('request body', () => {
-  it('asks for a three-way language label plus original and translation', () => {
+  it('asks for a language label plus original and translation', () => {
     const req = buildRequest('AAA') as {
       contents: { parts: { text?: string; inlineData?: { mimeType: string } }[] }[]
-      generationConfig: { responseSchema: { properties: { language: { enum: string[] } } }; temperature: number }
+      generationConfig: { responseSchema: { properties: { language: { type: string } } }; temperature: number }
     }
     expect(req.contents[0].parts[0].inlineData?.mimeType).toBe('audio/wav')
     expect(req.contents[0].parts[1].text).toBe(PROMPT)
-    expect(req.generationConfig.responseSchema.properties.language.enum).toEqual(['vi', 'ko', 'other'])
+    // 1.3.4: a free string, because the wearer may listen to any language; the
+    // prompt names the selected one and `other` for everything else.
+    expect(req.generationConfig.responseSchema.properties.language.type).toBe('STRING')
     expect(req.generationConfig.temperature).toBe(0)
   })
 
-  it('tells the model not to label Korean as Vietnamese', () => {
+  it('tells the model not to label Korean as the foreign language', () => {
     expect(PROMPT).toMatch(/never by expectation/)
     expect(PROMPT).toMatch(/Korean said into the glasses is "ko", not "vi"/)
+  })
+
+  it('builds the prompt for the selected language, and for auto', () => {
+    const de = buildRequest('AAA', 'de') as {
+      contents: { parts: { text?: string }[] }[]
+    }
+    const text = de.contents[0].parts[1].text ?? ''
+    expect(text).toContain('"de": German (독일어)')
+    expect(text).toContain('de -> natural, short spoken Korean')
+    expect(text).toContain('ko -> natural, short spoken German')
+    expect(text).not.toContain('"vi": Vietnamese')
+
+    const auto = buildPrompt('auto')
+    expect(auto).toContain('the language code of what you heard')
+    expect(auto).toContain('ja')
+    expect(auto).toContain('ko -> natural, short spoken English')
   })
 })
 

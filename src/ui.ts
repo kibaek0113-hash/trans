@@ -1,5 +1,9 @@
-// Phone screen: the mic switch, the mode switch, the "show the Vietnamese to
-// the other person" card, the conversation log, settings and the lens preview.
+// Phone screen: the language picker, the mic switch, the mode switch, the "show
+// my translation to the other person" card, the conversation log, settings and
+// the lens preview.
+//
+// Every label that mentions the other person's language follows the picker:
+// “상대 말 → 한국어”, “내 말 → 독일어”, “독일어 소리 테스트”.
 
 import type { Engine, MicSource, Mode, Settings } from './settings'
 import type { LensOrder } from './lens'
@@ -7,6 +11,13 @@ import type { ListenScene } from './vad'
 import type { Utterance } from './transcript'
 import { hasVoice, speechAvailable, type TtsLang } from './tts'
 import { photoToDataUrl } from './photo'
+import {
+  LANGUAGE_GROUPS,
+  bcp47For,
+  isAuto,
+  languageName,
+  latinLensSafe,
+} from './languages'
 
 export type StatusKind = 'idle' | 'connecting' | 'live' | 'paused' | 'error'
 
@@ -16,6 +27,8 @@ export interface UiHandlers {
   onMicChange: (m: MicSource) => void
   /** 대화 모드 / 방송·멀리 듣기: changes how faint speech may be. */
   onScene: (scene: ListenScene) => void
+  /** 상대방 언어: a catalog code or `auto`. Reconnects (recognition language). */
+  onTarget: (code: string) => void
   /** Lens switches (bilingual, order, my Korean): applied at once, no reconnect. */
   onLens: (s: Settings) => void
   /** Voice-reading switches: applied at once (my Korean may need a reconnect). */
@@ -30,10 +43,18 @@ export interface UiHandlers {
   onCheckKey: (key: string, engine: Engine, model: string) => void
 }
 
-const MODE_DESC: Record<Mode, string> = {
-  vnOnly:
-    '베트남어로 들린 말만 한국어로 바꿔 안경에 띄웁니다. 내가 한 한국어, 영어, 주변 소리는 안경에 나오지 않습니다.',
-  both: '베트남어는 그대로 안경에, 내가 한 한국어는 베트남어로 바꿔 폰 화면에 크게 보여줍니다.',
+/** What each direction does, named with the language the wearer picked. */
+function modeDesc(mode: Mode, target: string): string {
+  const auto = isAuto(target)
+  const name = auto ? '상대 말' : languageName(target)
+  if (mode === 'vnOnly') {
+    return auto
+      ? '상대가 한 말만 한국어로 바꿔 안경에 띄웁니다. 내가 한 한국어와 주변 소리는 안경에 나오지 않습니다.'
+      : `${name}로 들린 말만 한국어로 바꿔 안경에 띄웁니다. 내가 한 한국어와 주변 소리는 안경에 나오지 않습니다.`
+  }
+  return auto
+    ? '상대 말은 그대로(안경 글꼴에 있으면) 안경에, 내가 한 한국어는 영어로 바꿔 폰 화면에 크게 보여줍니다.'
+    : `${name}는 그대로(안경 글꼴에 있으면) 안경에, 내가 한 한국어는 ${name}로 바꿔 폰 화면에 크게 보여줍니다.`
 }
 
 const MIC_DESC: Record<MicSource, string> = {
@@ -48,10 +69,11 @@ const SCENE_DESC: Record<ListenScene, string> = {
     'TV·방송·멀리 있는 말을 들을 때입니다. 작고 먼 소리도 걸러내지 않고 받아 적어 번역하므로, 주변 소음이 많은 곳에서는 엉뚱한 자막이 늘어날 수 있습니다.',
 }
 
-const WHO: Record<Utterance['lang'], string> = {
-  vi: '상대 · 베트남어',
-  ko: '나 · 한국어',
-  other: '건너뜀 · 베트남어 아님',
+/** Who said it, named in the wearer's language. */
+function whoLabel(lang: string): string {
+  if (lang === 'ko') return '나 · 한국어'
+  if (lang === 'other') return '건너뜀 · 선택 언어 아님'
+  return `상대 · ${languageName(lang)}`
 }
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T
@@ -60,6 +82,8 @@ let handlers: UiHandlers
 let current: Settings
 let latestVi = ''
 let micActive = false
+/** Re-runs the voice check when the language or the installed voices change. */
+let ttsVoiceCheck: (() => void) | null = null
 
 export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): void {
   handlers = h
@@ -71,11 +95,13 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     $('#preview-note').hidden = false
     $<HTMLDetailsElement>('#lens-box').open = true
   }
+  fillLanguageOptions()
   fillSettings(settings, isReal)
   setMode(settings.mode)
   setMicSource(settings.micSource)
   setScene(settings.listenScene)
   showEngineFields(settings.engine)
+  setTarget(settings.targetLang)
 
   $('#pause-btn').addEventListener('click', () => handlers.onTogglePause())
   $('#clear-btn').addEventListener('click', () => handlers.onClear())
@@ -100,22 +126,14 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   $<HTMLInputElement>('#set-tts-vi').addEventListener('change', () => chooseTts())
   $<HTMLInputElement>('#set-tts-rate').addEventListener('change', () => chooseTts())
   $('#tts-test-ko').addEventListener('click', () => handlers.onTtsTest('ko'))
-  $('#tts-test-vi').addEventListener('click', () => handlers.onTtsTest('vi'))
+  // The second test button speaks the selected language, whatever it is.
+  $('#tts-test-vi').addEventListener('click', () => handlers.onTtsTest(testedTarget()))
 
-  const photoInput = $<HTMLInputElement>('#photo-input')
-  $('#photo-btn').addEventListener('click', () => photoInput.click())
-  photoInput.addEventListener('change', () => {
-    const file = photoInput.files?.[0]
-    // A second shot of the same spot must work too.
-    photoInput.value = ''
-    if (!file) return
-    setPhotoStatus('사진 준비 중…', 'busy')
-    photoToDataUrl(file)
-      .then((dataUrl) => handlers.onPhoto(dataUrl))
-      .catch((e: unknown) =>
-        setPhotoStatus(e instanceof Error ? e.message : '사진을 읽지 못했습니다.', 'error'),
-      )
-  })
+  // Two routes on purpose: the camera activity restarts some Android WebViews on
+  // the way back (the page, and with it the chosen file, is gone), while picking
+  // from the album never leaves the WebView.
+  wirePhotoInput('#photo-btn', '#photo-input')
+  wirePhotoInput('#album-btn', '#album-input')
 
   document.querySelectorAll<HTMLButtonElement>('.key-toggle').forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -126,6 +144,12 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
 
   $<HTMLSelectElement>('#set-engine').addEventListener('change', (e) => {
     showEngineFields((e.target as HTMLSelectElement).value as Engine)
+  })
+
+  // The one-tap language switch: recognition, translation, lens and voice all
+  // follow it, so it reconnects (a recognition language is a connection setting).
+  $<HTMLSelectElement>('#set-target').addEventListener('change', (e) => {
+    chooseTarget((e.target as HTMLSelectElement).value)
   })
 
   $('#groq-check-btn').addEventListener('click', () => {
@@ -174,21 +198,54 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     $('#tts-test-note').textContent =
       '이 화면에서는 음성 읽기를 쓸 수 없습니다. 휴대폰의 Even 앱에서 열어 보세요.'
   } else {
-    const check = () => {
-      const missing = [!hasVoice('ko') ? '한국어' : '', !hasVoice('vi') ? '베트남어' : ''].filter(Boolean)
+    ttsVoiceCheck = () => {
+      const target = testedTarget()
+      const missing = [!hasVoice('ko') ? '한국어' : '', !hasVoice(target) ? languageName(target) : ''].filter(
+        Boolean,
+      )
       $('#tts-test-note').textContent = missing.length
         ? `${missing.join('·')} 음성이 기기에 없으면 기본 음성으로 읽습니다. 안드로이드 설정 → 언어 및 입력 → 텍스트 음성 변환에서 설치할 수 있습니다.`
         : '블루투스 이어폰을 끼우면 상대방/내가 소리로 바로 들을 수 있습니다.'
-      $('#tts-note').textContent = hasVoice('vi')
+      $('#tts-note').textContent = hasVoice(target)
         ? ''
-        : '베트남어 음성이 설치되어 있지 않으면 읽어주기가 동작하지 않을 수 있습니다.'
+        : `${languageName(target)} 음성이 설치되어 있지 않으면 읽어주기가 동작하지 않을 수 있습니다.`
     }
-    check()
-    window.speechSynthesis?.addEventListener?.('voiceschanged', check)
+    ttsVoiceCheck()
+    window.speechSynthesis?.addEventListener?.('voiceschanged', ttsVoiceCheck)
   }
 
   if (!settings.groqKey && !settings.geminiKey && !settings.deepgramKey) $<HTMLDetailsElement>('#settings-box').open = true
   setMicLevel(0)
+}
+
+/**
+ * Opens a file chooser from a button and sends the chosen photo to the handler.
+ * The input is cleared first so the same photo can be picked twice in a row.
+ */
+function wirePhotoInput(buttonSel: string, inputSel: string): void {
+  const input = $<HTMLInputElement>(inputSel)
+  if (!input) return
+  $(buttonSel).addEventListener('click', () => input.click())
+  input.addEventListener('change', () => {
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    clearPhotoError()
+    setPhotoStatus('사진 준비 중…', 'busy')
+    photoToDataUrl(file)
+      .then((dataUrl) => handlers.onPhoto(dataUrl))
+      .catch((e: unknown) => {
+        const message = e instanceof Error ? e.message : '사진을 읽지 못했습니다.'
+        setPhotoStatus('사진을 열지 못했습니다', 'error')
+        showPhotoError(message)
+      })
+  })
+}
+
+/** The language the voice test speaks right now (auto falls back to English). */
+function testedTarget(): string {
+  const code = $<HTMLSelectElement>('#set-target').value || current.targetLang
+  return isAuto(code) ? 'en' : code
 }
 
 function modelValue(): string {
@@ -237,6 +294,56 @@ export function setScene(scene: ListenScene): void {
   $('#scene-note').textContent = SCENE_DESC[scene]
 }
 
+/** The language switch: recognition, translation, lens and voice all follow it. */
+function chooseTarget(code: string): void {
+  if (!code || code === current.targetLang) return
+  current = { ...current, targetLang: code }
+  setTarget(code)
+  handlers.onTarget(code)
+}
+
+/** One catalog option per language, grouped the way the wearer reads them. */
+function fillLanguageOptions(): void {
+  const sel = $<HTMLSelectElement>('#set-target')
+  sel.replaceChildren()
+  for (const group of LANGUAGE_GROUPS) {
+    const og = document.createElement('optgroup')
+    og.label = group.label
+    for (const code of group.codes) {
+      const opt = document.createElement('option')
+      opt.value = code
+      opt.textContent = isAuto(code) ? '🌐 자동 감지' : languageName(code)
+      og.append(opt)
+    }
+    sel.append(og)
+  }
+}
+
+/** Reflects the selected language everywhere it is named. */
+export function setTarget(code: string): void {
+  const sel = document.getElementById('set-target') as HTMLSelectElement | null
+  if (sel && sel.value !== code) sel.value = code
+  current = { ...current, targetLang: code }
+  const name = isAuto(code) ? '자동 감지' : languageName(code)
+  $('#target-pill').textContent = isAuto(code) ? '자동 감지' : `${name} · ${bcp47For(code)}`
+  $('#target-note').textContent = isAuto(code)
+    ? '상대가 하는 말의 언어를 엔진이 알아서 찾습니다. 섞여도 되지만 짧은 말은 잘못 알아듣기 쉬우니, 언어를 알면 골라 주세요.'
+    : `${name}로 들린 말만 한국어로 바꿉니다. 인식·번역·안경 자막·음성 읽기가 모두 ${name} 기준으로 바뀝니다.`
+  $('#tts-ko-label').textContent = `상대 말(${isAuto(code) ? '상대 언어' : name}) → 한국어로 읽어주기`
+  $('#tts-target-label').textContent = `내 말(한국어) → ${isAuto(code) ? '영어' : name}로 읽어주기`
+  $('#tts-test-vi').textContent = `🔊 ${isAuto(code) ? '영어' : name} 소리 테스트`
+  $('#mine-label').textContent = `내 한국어 → ${isAuto(code) ? '상대 언어' : name}도 안경에 띄우기`
+  $('#order-vi-ko-label').textContent = `${isAuto(code) ? '원문' : name} 위 · 한국어 아래`
+  $('#order-ko-vi-label').textContent = `한국어 위 · ${isAuto(code) ? '원문' : name} 아래`
+  $('#show-title').textContent = `상대에게 보여주기${isAuto(code) ? '' : ` · ${name}`}`
+  const show = document.getElementById('show-vi')
+  if (show) show.lang = isAuto(code) ? '' : bcp47For(code)
+  $('#mode-desc').textContent = modeDesc(current.mode, code)
+  $('#photo-note').textContent = `${isAuto(code) ? '외국어' : name} 메뉴·간판·라벨·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 사진은 기기에서 줄여서 바로 번역합니다. 카메라에서 돌아왔을 때 화면이 초기화되면 “앨범에서 고르기”를 쓰세요.`
+  setLensOptions(current)
+  ttsVoiceCheck?.()
+}
+
 /** Lens switches take effect immediately: the lens redraws, nothing reconnects. */
 function chooseLens(patch: { bilingualLens?: boolean; lensOrder?: LensOrder; showMineOnLens?: boolean }) {
   current = { ...current, ...patch }
@@ -249,7 +356,7 @@ function chooseTts() {
   current = {
     ...current,
     ttsKo: $<HTMLInputElement>('#set-tts-ko').checked,
-    ttsVi: $<HTMLInputElement>('#set-tts-vi').checked,
+    ttsTarget: $<HTMLInputElement>('#set-tts-vi').checked,
     ttsRate: Number($<HTMLInputElement>('#set-tts-rate').value) || current.ttsRate,
   }
   setTtsOptions(current)
@@ -259,7 +366,7 @@ function chooseTts() {
 /** Reflects the voice-reading switches and rate in the “음성 읽기” card. */
 export function setTtsOptions(s: Settings): void {
   $<HTMLInputElement>('#set-tts-ko').checked = s.ttsKo
-  $<HTMLInputElement>('#set-tts-vi').checked = s.ttsVi
+  $<HTMLInputElement>('#set-tts-vi').checked = s.ttsTarget
   $<HTMLInputElement>('#set-tts-rate').value = String(s.ttsRate)
 }
 
@@ -270,17 +377,27 @@ export function setLensOptions(s: Settings): void {
   $('#order-vi-ko').setAttribute('aria-selected', String(s.lensOrder !== 'ko-vi'))
   $('#order-ko-vi').setAttribute('aria-selected', String(s.lensOrder === 'ko-vi'))
   $('#order-seg').dataset.off = String(!s.bilingualLens)
+  const auto = isAuto(s.targetLang)
+  const name = auto ? '상대 언어' : languageName(s.targetLang)
+  // The G2 font has Latin letters and Hangul only: for a Cyrillic, Greek, Thai,
+  // Arabic, Devanagari, kana or hanzi original the lens gets Korean alone.
+  if (!latinLensSafe(s.targetLang)) {
+    $('#order-seg').dataset.off = 'true'
+    $('#lens-note').textContent = `${name} 글자는 안경 글꼴에 없어 안경에는 한국어 번역만 나갑니다. 원문은 폰 화면에 그대로 남습니다.`
+    return
+  }
   $('#lens-note').textContent = s.bilingualLens
     ? s.lensOrder === 'ko-vi'
-      ? '안경에 한국어 번역이 먼저, 그 아래 베트남어 원문이 나옵니다.'
-      : '안경에 베트남어 원문이 먼저, 그 아래 한국어 번역이 나옵니다.'
+      ? `안경에 한국어 번역이 먼저, 그 아래 ${auto ? '상대 언어 원문' : `${name} 원문`}이 나옵니다.`
+      : `안경에 ${auto ? '상대 언어 원문' : `${name} 원문`}이 먼저, 그 아래 한국어 번역이 나옵니다.`
     : '안경에는 한국어 번역만 한 줄로 나옵니다.'
 }
 
 export function setMode(mode: Mode): void {
+  current = { ...current, mode }
   $('#mode-vn').setAttribute('aria-selected', String(mode === 'vnOnly'))
   $('#mode-both').setAttribute('aria-selected', String(mode === 'both'))
-  $('#mode-desc').textContent = MODE_DESC[mode]
+  $('#mode-desc').textContent = modeDesc(mode, current.targetLang)
   $('#show-card').hidden = mode !== 'both'
 }
 
@@ -340,6 +457,7 @@ function fillSettings(s: Settings, isReal: boolean) {
   $<HTMLInputElement>('#set-model').value = s.geminiModel
   $<HTMLSelectElement>('#set-mic').value = isReal ? (s.micSource === 'phone' ? 'phone' : 'glasses') : 'browser'
   $<HTMLSelectElement>('#set-sensitivity').value = s.sensitivity
+  $<HTMLSelectElement>('#set-target').value = s.targetLang
   setScene(s.listenScene)
   $<HTMLInputElement>('#set-live').checked = s.livePreview
   setTtsOptions(s)
@@ -361,6 +479,24 @@ export function showTtsTest(text: string, kind: 'ok' | 'error'): void {
   el.dataset.kind = kind
 }
 
+/**
+ * The reason a photo failed, in the photo card itself: the HTTP status and the
+ * provider's own words. A short pill cannot carry that, and a failure the wearer
+ * cannot read is the same as no message at all.
+ */
+export function showPhotoError(message: string): void {
+  const el = $('#photo-error')
+  el.textContent = message
+  el.hidden = false
+  $('#photo-result').hidden = true
+}
+
+export function clearPhotoError(): void {
+  const el = $('#photo-error')
+  el.textContent = ''
+  el.hidden = true
+}
+
 /** Camera translation progress: 대기 / 사진 준비 중… / 번역 중… / 완료 / 오류. */
 export function setPhotoStatus(text: string, kind: 'idle' | 'busy' | 'ok' | 'error'): void {
   const pill = $('#photo-status')
@@ -370,10 +506,13 @@ export function setPhotoStatus(text: string, kind: 'idle' | 'busy' | 'ok' | 'err
 
 /** Photo translation result: Korean on top, the Vietnamese it read below. */
 export function showPhotoResult(source: string, korean: string): void {
+  clearPhotoError()
   $('#photo-result').hidden = false
   $('#photo-ko').textContent = korean
   const vi = $('#photo-vi')
   vi.textContent = source
+  // The phone draws every script; the tag only picks the right-looking font.
+  vi.lang = isAuto(current?.targetLang) ? '' : bcp47For(current?.targetLang ?? 'vi')
   vi.hidden = !source
 }
 
@@ -421,26 +560,27 @@ function openBig() {
 
 function bubble(u: Utterance): HTMLElement {
   const el = document.createElement('div')
-  el.className = `bubble ${u.lang === 'vi' ? 'them' : u.lang === 'ko' ? 'me' : 'ignored'}${u.live ? ' live' : ''}`
+  const side = u.lang === 'ko' ? 'me' : u.lang === 'other' ? 'ignored' : 'them'
+  el.className = `bubble ${side}${u.live ? ' live' : ''}`
   const who = document.createElement('div')
   who.className = 'who'
   const time = new Date(u.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
-  who.textContent = `${WHO[u.lang]}  ${time}${u.live ? ' · 번역 중' : ''}`
+  who.textContent = `${whoLabel(u.lang)}  ${time}${u.live ? ' · 번역 중' : ''}`
   const main = document.createElement('div')
   main.className = 'main'
   const sub = document.createElement('div')
   sub.className = 'sub'
-  if (u.lang === 'vi') {
-    main.textContent = u.translation || '…'
-    sub.textContent = u.original
-    sub.lang = 'vi'
-  } else if (u.lang === 'ko') {
+  if (u.lang === 'ko') {
     main.textContent = u.original || '…'
     sub.textContent = u.translation
-    sub.lang = 'vi'
-  } else {
+    sub.lang = current ? bcp47For(current.targetLang) : ''
+  } else if (u.lang === 'other') {
     main.textContent = u.original || '(소리만 있음)'
     sub.textContent = '안경에 띄우지 않음'
+  } else {
+    main.textContent = u.translation || '…'
+    sub.textContent = u.original
+    sub.lang = bcp47For(u.lang)
   }
   el.append(who, main, sub)
   return el
@@ -455,7 +595,8 @@ export function renderConversation(list: Utterance[], settings: Settings): void 
   if (!frag.childNodes.length) {
     const empty = document.createElement('p')
     empty.className = 'empty'
-    empty.textContent = '베트남어로 말을 걸면 여기에 번역이 쌓입니다.'
+    const name = isAuto(settings.targetLang) ? '상대' : languageName(settings.targetLang)
+    empty.textContent = `${name} 말이 들리면 여기에 번역이 쌓입니다.`
     frag.append(empty)
   }
   log.replaceChildren(frag)
@@ -470,7 +611,9 @@ export function renderConversation(list: Utterance[], settings: Settings): void 
     }
   }
   latestVi = mine?.translation.trim() ?? ''
-  $('#show-vi').textContent = latestVi || '한국어로 말하면 베트남어 번역이 여기에 크게 나옵니다.'
+  const targetName = isAuto(settings.targetLang) ? '상대 언어' : languageName(settings.targetLang)
+  $('#show-vi').textContent =
+    latestVi || `한국어로 말하면 ${targetName} 번역이 여기에 크게 나옵니다.`
   $('#show-vi').classList.toggle('placeholder', !latestVi)
   $('#show-ko').textContent = mine?.original.trim() ?? ''
   $<HTMLButtonElement>('#speak-btn').disabled = !latestVi || settings.mode !== 'both'

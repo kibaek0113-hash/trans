@@ -2,13 +2,13 @@
   "package_id": "com.gyeongmindamu.vnonlytrans",
   "edition": "202601",
   "name": "VN Only Trans",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
     {
       "name": "g2-microphone",
-      "desc": "Listens through the glasses mic to translate Vietnamese speech into Korean captions on the lens."
+      "desc": "Listens through the glasses mic to translate the other person's speech into Korean captions on the lens."
     },
     {
       "name": "phone-microphone",
@@ -16,11 +16,11 @@
     },
     {
       "name": "camera",
-      "desc": "Takes a photo of Vietnamese menus or signs to translate onto the glasses."
+      "desc": "Takes a photo of a menu, sign or screen in any language to translate onto the glasses."
     },
     {
       "name": "network",
-      "desc": "Streams speech to Deepgram for live Vietnamese recognition, or sends utterances to Groq or Gemini, translates Vietnamese text to Korean via Groq or public translation, and reads Vietnamese text in a photo with Groq or Gemini vision.",
+      "desc": "Streams speech to Deepgram for live recognition in the selected language, or sends utterances to Groq or Gemini, translates foreign speech to Korean and my Korean into the selected language via Groq or public translation, and reads text in a photo with a Groq or Gemini vision model.",
       "whitelist": [
         "https://api.deepgram.com",
         "wss://api.deepgram.com",
@@ -31,5 +31,8 @@
       ]
     }
   ],
-  "supported_languages": ["en", "ko"]
+  "supported_languages": [
+    "en",
+    "ko"
+  ]
 }

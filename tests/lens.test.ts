@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { getAdvW, getTextWidth } from '@evenrealities/pretext'
-import { MINE_PREFIX, renderLens, sanitizeLensText, sanitizeVietnamese, wrap } from '../src/lens'
+import {
+  MINE_PREFIX,
+  renderLens,
+  sanitizeLatin,
+  sanitizeLensText,
+  sanitizeVietnamese,
+  wrap,
+} from '../src/lens'
 import { bodyGeometry } from '../src/glasses'
 import { Transcript } from '../src/transcript'
 
@@ -144,5 +151,66 @@ describe('renderLens', () => {
     for (let i = 1; i <= 4; i++) t.add('vi', `cau ${i}`, `문장${i}`)
     // Four utterances = eight lines, the lens keeps the last three.
     expect(renderLens(t.view(), { ...both, maxLines: 3 })).toBe('문장3\ncau 4\n문장4')
+  })
+})
+
+describe('lens with another language selected (1.3.4)', () => {
+  it('puts a Latin-script original on the lens with its Korean', () => {
+    const t = new Transcript()
+    t.add('de', 'Was kostet das?', '얼마예요?')
+    expect(renderLens(t.view(), { ...both, targetLang: 'de' })).toBe('Was kostet das?\n얼마예요?')
+    expect(renderLens(t.view(), { ...both, targetLang: 'de', order: 'ko-vi' })).toBe(
+      '얼마예요?\nWas kostet das?',
+    )
+    // Turkish, Polish and Romanian letters are on the font too.
+    const tr = new Transcript()
+    tr.add('tr', 'Şeker ne kadar?', '설탕 얼마예요?')
+    expect(renderLens(tr.view(), { ...both, targetLang: 'tr' })).toBe('Şeker ne kadar?\n설탕 얼마예요?')
+  })
+
+  it('keeps a script the G2 font lacks off the lens, showing clean Korean only', () => {
+    for (const [code, original] of [
+      ['ru', 'Сколько это стоит?'],
+      ['uk', 'Скільки це коштує?'],
+      ['ar', 'كم السعر؟'],
+      ['th', 'ราคาเท่าไหร่'],
+      ['ja', 'いくらですか'],
+      ['zh', '这个多少钱'],
+      ['el', 'Πόσο κάνει;'],
+      ['hi', 'यह कितने का है'],
+    ] as const) {
+      const t = new Transcript()
+      t.add(code, original, '얼마예요?')
+      // Bilingual is on, but the original must not turn into boxes on the lens.
+      expect(renderLens(t.view(), { ...both, targetLang: code })).toBe('얼마예요?')
+    }
+  })
+
+  it('keeps only the Korean line while the foreign sentence is being spoken', () => {
+    const t = new Transcript()
+    t.setLive('u1', 'ru', 'Сколько', '얼마')
+    expect(renderLens(t.view(), { ...both, targetLang: 'ru' })).toBe('얼마 …')
+    t.setLive('u1', 'ru', 'Сколько', '')
+    // Nothing drawable yet, but the sentence is still going: the ellipsis shows.
+    expect(renderLens(t.view(), { ...both, targetLang: 'ru' })).toBe('…')
+  })
+
+  it('shows my Korean with the translation only when that script can be drawn', () => {
+    const de = new Transcript()
+    de.add('ko', '얼마예요?', 'Was kostet das?')
+    expect(renderLens(de.view(), { ...both, showMine: true, targetLang: 'de' })).toBe(
+      'Was kostet das?\n나: 얼마예요?',
+    )
+    const ru = new Transcript()
+    ru.add('ko', '얼마예요?', 'Сколько это стоит?')
+    expect(renderLens(ru.view(), { ...both, showMine: true, targetLang: 'ru' })).toBe('나: 얼마예요?')
+  })
+
+  it('keeps Latin accents the font draws and drops the ones it does not', () => {
+    expect(sanitizeLatin('Grüße, Straße, Șoferul știe țara, łódź, şeker, őrült')).toBe(
+      'Grüße, Straße, Șoferul știe țara, łódź, şeker, őrült',
+    )
+    expect(sanitizeVietnamese('Cảm ơn bạn')).toBe('Cảm ơn bạn')
+    expect(sanitizeLatin('Сколько 감사')).toBe('감사')
   })
 })

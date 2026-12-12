@@ -1,17 +1,26 @@
 // Builds the text shown on the glasses lens.
 //
-// By default the lens carries the Korean translation of Vietnamese speech:
-// Korean, English, noise — everything else stays on the phone. Since 1.3.2 the
-// wearer can also put the Vietnamese original on the lens, on the line above or
-// below its translation (bilingual), and — with the advanced switch — their own
-// Korean with its Vietnamese translation.
+// By default the lens carries the Korean translation of what the other person
+// said: everything else stays on the phone. The wearer can also put the original
+// on the lens, on the line above or below its translation (bilingual), and — with
+// the advanced switch — their own Korean with its translation.
+//
+// 1.3.4: "the other person's language" is whatever the wearer selected. The G2
+// font draws Latin letters (with the accented ones — see sanitizeLatin) and
+// Hangul, and nothing else, so a Cyrillic, Greek, Thai, Arabic, Devanagari,
+// kana or hanzi original is NOT sent to the lens: it would come out as boxes.
+// The original stays on the phone card, which draws every script, and the lens
+// keeps the clean Korean line.
 //
 // Pure logic: the width function is passed in, so tests can use a fake one.
 
 import type { Utterance } from './transcript'
+import { MY_LANG, latinLensSafe } from './languages'
 
-/** Which language comes first when the lens shows both. */
+/** Which line comes first when the lens shows both (`original` vs Korean). */
 export type LensOrder = 'vi-ko' | 'ko-vi'
+
+export const NOISE_LANG = 'other'
 
 export interface LensOptions {
   /** Pixel width available for text. */
@@ -20,10 +29,12 @@ export interface LensOptions {
   maxLines: number
   /** Also print what I said (Korean) on the lens. */
   showMine: boolean
-  /** Print the Vietnamese original together with its Korean translation. */
+  /** Print the original together with its Korean translation. */
   bilingual?: boolean
   /** Line order when both are shown. */
   order?: LensOrder
+  /** The language the other person speaks: decides if its own script may go up. */
+  targetLang?: string
   measure: (text: string) => number
 }
 
@@ -37,14 +48,15 @@ export const WAITING = '…'
 const KOREAN_ONLY =
   /[^\n\x20-\x7E\u00B7\u2010-\u2027\u3000-\u303F\uAC00-\uD7A3\u3130-\u318F\u1100-\u11FF\uFF01-\uFF5E]/g
 
-// Vietnamese keeps its diacritics: the G2 font measures every precomposed
-// Vietnamese letter (@evenrealities/pretext has an advance width for ế, ạ, ử,
-// Đf …), so 1.3.2 draws the original as it is written. Thai, Chinese, emoji and
-// lone combining marks are still dropped — the firmware has no glyph for those.
-// (One range from Latin-1 to Latin Extended-Additional would also swallow Thai,
-// so the Vietnamese blocks are listed one by one.)
-const VIETNAMESE =
-  /[^\n\x20-\x7E\u00C0-\u00FF\u0100-\u017F\u01A0-\u01B0\u1EA0-\u1EF9\u00B7\u2010-\u2027\u3000-\u303F\uAC00-\uD7A3\u3130-\u318F\u1100-\u11FF\uFF01-\uFF5E]/g
+// The original, in a Latin script: the G2 font measures every precomposed
+// Vietnamese, German, Polish, Turkish, Czech, Romanian and Hungarian letter
+// (checked against @evenrealities/pretext: ế ạ ử Đ ü ß ł ş ı ř Ș Ț ő ű all have
+// an advance width), so those are drawn as written. Thai, Cyrillic, Greek,
+// Arabic, Devanagari, kana, hanzi and emoji have no glyph — those languages are
+// kept off the lens entirely by latinOrLensSafe before we ever get here, and
+// any that slips through is dropped rather than drawn as a box.
+const LATIN_LENS =
+  /[^\n\x20-\x7E\u00C0-\u024F\u1E00-\u1EF9\u00B7\u2010-\u2027\u3000-\u303F\uAC00-\uD7A3\u3130-\u318F\u1100-\u11FF\uFF01-\uFF5E]/g
 
 function tidy(text: string): string {
   return text
@@ -57,23 +69,26 @@ export function sanitizeLensText(text: string): string {
   return tidy(text.normalize('NFC').replace(KOREAN_ONLY, ''))
 }
 
-/** The Vietnamese original, diacritics and all. */
-export function sanitizeVietnamese(text: string): string {
-  return tidy(text.normalize('NFC').replace(VIETNAMESE, ''))
+/** A Latin-script original, diacritics and all (see LATIN_LENS). */
+export function sanitizeLatin(text: string): string {
+  return tidy(text.normalize('NFC').replace(LATIN_LENS, ''))
 }
+
+/** @deprecated 1.3.3 name for sanitizeLatin, kept for older call sites. */
+export const sanitizeVietnamese = sanitizeLatin
 
 interface Entry {
   text: string
 }
 
 interface Pair {
-  vi: string
+  original: string
   ko: string
 }
 
 /** The two lines of one utterance, in the order the wearer chose. */
 function pairLines(p: Pair, order: LensOrder): string[] {
-  const lines = order === 'ko-vi' ? [p.ko, p.vi] : [p.vi, p.ko]
+  const lines = order === 'ko-vi' ? [p.ko, p.original] : [p.original, p.ko]
   return lines.filter((t) => !!t)
 }
 
@@ -81,44 +96,50 @@ interface EntryOptions {
   showMine: boolean
   bilingual: boolean
   order: LensOrder
+  /** The other person's own script can be drawn on the lens. */
+  originalSafe: boolean
 }
 
 function entries(list: Utterance[], o: EntryOptions): Entry[] {
   const out: Entry[] = []
   for (const u of list) {
-    if (u.lang === 'vi') {
-      const ko = sanitizeLensText(u.translation)
+    if (u.lang === MY_LANG) {
+      if (!o.showMine) continue
+      const mine = sanitizeLensText(u.original)
+      if (!mine) continue
       if (!o.bilingual) {
-        // Still being spoken: show the provisional Korean with a trailing
-        // ellipsis so the wearer knows more is coming.
-        if (!ko) {
-          if (u.live) out.push({ text: WAITING })
-          continue
-        }
-        out.push({ text: u.live ? `${ko} ${WAITING}` : ko })
+        out.push({ text: MINE_PREFIX + mine })
         continue
       }
-      // Bilingual: the original above (or below) its translation. Only the
-      // translation is provisional, so the ellipsis goes on that line.
-      const vi = sanitizeVietnamese(u.original)
-      const lines = pairLines({ vi, ko: u.live && ko ? `${ko} ${WAITING}` : ko }, o.order)
-      if (!lines.length) {
+      // My Korean and the translation the other person hears. If that language
+      // cannot be drawn, only my Korean goes up (the phone shows both).
+      const other = o.originalSafe ? sanitizeLatin(u.translation) : ''
+      const lines = pairLines({ original: other, ko: MINE_PREFIX + mine }, o.order)
+      for (const text of lines) out.push({ text })
+      continue
+    }
+    if (u.lang === NOISE_LANG) continue
+
+    // The other person's speech: Korean is what the wearer reads.
+    const ko = sanitizeLensText(u.translation)
+    const original = o.bilingual && o.originalSafe ? sanitizeLatin(u.original) : ''
+    if (!o.bilingual || !original) {
+      // Still being spoken: show the provisional Korean with a trailing
+      // ellipsis so the wearer knows more is coming.
+      if (!ko) {
         if (u.live) out.push({ text: WAITING })
         continue
       }
-      for (const text of lines) out.push({ text })
-    } else if (u.lang === 'ko' && o.showMine) {
-      const ko = sanitizeLensText(u.original)
-      if (!ko) continue
-      const mine = MINE_PREFIX + ko
-      if (!o.bilingual) {
-        out.push({ text: mine })
-        continue
-      }
-      // My Korean and the Vietnamese the other person hears, same order rule.
-      const lines = pairLines({ vi: sanitizeVietnamese(u.translation), ko: mine }, o.order)
-      for (const text of lines) out.push({ text })
+      out.push({ text: u.live ? `${ko} ${WAITING}` : ko })
+      continue
     }
+    // Only the translation is provisional, so the ellipsis goes on that line.
+    const lines = pairLines({ original, ko: u.live && ko ? `${ko} ${WAITING}` : ko }, o.order)
+    if (!lines.length) {
+      if (u.live) out.push({ text: WAITING })
+      continue
+    }
+    for (const text of lines) out.push({ text })
   }
   return out
 }
@@ -163,6 +184,7 @@ export function renderLens(list: Utterance[], opts: LensOptions): string {
     showMine: opts.showMine,
     bilingual: opts.bilingual === true,
     order: opts.order === 'ko-vi' ? 'ko-vi' : 'vi-ko',
+    originalSafe: latinLensSafe(opts.targetLang),
   })) {
     const clean = e.text.trim()
     if (!clean) continue

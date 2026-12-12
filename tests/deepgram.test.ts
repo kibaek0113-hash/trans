@@ -153,6 +153,40 @@ describe('listen URL', () => {
     expect(listenConfig('vnOnly', DEEPGRAM_MODEL, false).language).toBe('vi')
   })
 
+  it('listens to the chosen language, and to multi only when it must (1.3.4)', () => {
+    // A chosen language is asked for monolingually: the more accurate model.
+    expect(listenConfig('vnOnly', DEEPGRAM_MODEL, false, 'de')).toEqual({
+      model: DEEPGRAM_MODEL,
+      language: 'de',
+      languageHint: [],
+    })
+    expect(listenConfig('vnOnly', DEEPGRAM_MODEL, false, 'ru').language).toBe('ru')
+    // auto: Deepgram detects; the transcript's script names it afterwards.
+    expect(listenConfig('vnOnly', DEEPGRAM_MODEL, false, 'auto')).toEqual({
+      model: DEEPGRAM_MODEL,
+      language: 'multi',
+      languageHint: [],
+    })
+    // … plus Korean when my own speech has to be recognised too.
+    expect(listenConfig('both', DEEPGRAM_MODEL, false, 'auto').languageHint).toEqual(['ko'])
+    // Both directions in German -> multilingual with both languages hinted.
+    expect(listenConfig('both', DEEPGRAM_MODEL, false, 'de')).toEqual({
+      model: DEEPGRAM_MODEL,
+      language: 'multi',
+      languageHint: ['de', 'ko'],
+    })
+    // nova-2's multi is Spanish + English only, so it stays on the language.
+    expect(listenConfig('both', DEEPGRAM_FALLBACK_MODEL, false, 'de').language).toBe('de')
+    expect(listenConfig('both', DEEPGRAM_FALLBACK_MODEL, false, 'auto').language).toBe('en')
+    // A saved nova-2 is raised to nova-3 only where nova-2 cannot listen.
+    expect(listenConfig('vnOnly', DEEPGRAM_FALLBACK_MODEL, false, 'ar')).toEqual({
+      model: 'nova-3',
+      language: 'ar',
+      languageHint: [],
+    })
+    expect(listenConfig('vnOnly', DEEPGRAM_FALLBACK_MODEL, false, 'vi').model).toBe('nova-2')
+  })
+
   it('carries the key as the token subprotocol a WebView can send', () => {
     expect(authProtocols('dg_KEY')).toEqual(['token', 'dg_KEY'])
   })
@@ -566,6 +600,33 @@ describe('translation of a transcript line', () => {
     await translate('이거 얼마예요?', 'final')
     const body = JSON.parse((fetchFn.mock.calls[0][1] as RequestInit).body as string)
     expect(body.messages[1].content).toContain('Translate to Vietnamese:')
+  })
+
+  it('translates my Korean into the selected language', async () => {
+    const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED', targetLang: 'de' }
+    const fetchFn = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(JSON.stringify({ choices: [{ message: { content: 'Was kostet das?' } }] }), {
+          status: 200,
+        }),
+    )
+    const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+    await translate('이거 얼마예요?', 'final')
+    const body = JSON.parse((fetchFn.mock.calls[0][1] as RequestInit).body as string)
+    expect(body.messages[1].content).toContain('Translate to German:')
+  })
+
+  it('translates German speech into Korean for the lens', async () => {
+    const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED', targetLang: 'de' }
+    const fetchFn = vi.fn(
+      async (_url: string, _init?: RequestInit) =>
+        new Response(JSON.stringify({ choices: [{ message: { content: '얼마예요?' } }] }), { status: 200 }),
+    )
+    const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+    await translate('Was kostet das?', 'final')
+    const body = JSON.parse((fetchFn.mock.calls[0][1] as RequestInit).body as string)
+    expect(body.messages[1].content).toContain('Translate to Korean (해요체):')
+    expect(body.messages[1].content).toContain('Was kostet das?')
   })
 
   it('still translates with no Groq key, through the free public service', async () => {

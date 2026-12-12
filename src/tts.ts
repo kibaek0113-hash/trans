@@ -1,24 +1,38 @@
 // Reads translated lines aloud with the phone's own speech voices
 // (Web Speech API `speechSynthesis`). Nothing leaves the device and no key is
-// needed: Android's Google TTS already carries a Vietnamese voice on most
-// phones, and with Bluetooth earbuds the other person hears the Vietnamese
-// while the wearer hears Korean.
+// needed: Android's Google TTS carries a voice for every language this app
+// offers, and with Bluetooth earbuds the other person hears their language while
+// the wearer hears Korean.
 //
 // Only finished translations are ever passed here (main.ts calls speak() from
 // the final-result handler), so a half-recognised sentence never talks over the
 // speaker. The queue keeps one waiting line at most: in a fast conversation a
 // stale backlog is worse than missing a line, so a newer sentence replaces the
 // one that was waiting.
+//
+// 1.3.4: the other side of the conversation is no longer always Vietnamese. A
+// line is read in the voice of whichever language it is in — the catalog's
+// BCP-47 tag (de-DE, ru-RU, ja-JP, vi-VN …) — and the test button speaks a short
+// greeting in the selected language.
 
-export type TtsLang = 'ko' | 'vi'
+import { bcp47For, languageName, languageSample } from './languages'
 
-const LANG_TAG: Record<TtsLang, string> = { ko: 'ko-KR', vi: 'vi-VN' }
-const LABEL: Record<TtsLang, string> = { ko: '한국어', vi: '베트남어' }
+/** Language codes this module speaks: `ko` or any catalog code. */
+export type TtsLang = string
 
-/** Short samples for the 소리 테스트 buttons; a tap also unlocks WebView audio. */
-export const TTS_SAMPLES: Record<TtsLang, string> = {
+export const MY_TTS_LANG = 'ko'
+
+const LABEL = (lang: string) => (lang === MY_TTS_LANG ? '한국어' : languageName(lang))
+
+/**
+ * Short samples for the 소리 테스트 buttons; a tap also unlocks WebView audio.
+ * Built from the catalog so every selectable language has one.
+ */
+export const TTS_SAMPLES: Record<string, string> = {
   ko: '안녕하세요. 한국어 음성을 읽고 있습니다.',
-  vi: 'Xin chào. Đây là giọng tiếng Việt.',
+  ...Object.fromEntries(['vi', 'en', 'ja', 'zh', 'th', 'id', 'ms', 'hi', 'de', 'ru', 'fr', 'es', 'it', 'pt', 'nl', 'pl', 'tr', 'uk', 'sv', 'no', 'da', 'fi', 'el', 'cs', 'ro', 'hu', 'ar'].map(
+    (code) => [code, languageSample(code)],
+  )),
 }
 
 export const DEFAULT_TTS_RATE = 1.05
@@ -71,15 +85,39 @@ function voices(): SpeechSynthesisVoice[] {
   }
 }
 
-/** The phone voice for a language, exact region first (`ko-KR`, `vi-VN`). */
+/** The voice tag for a language: `ko-KR`, `de-DE`, `vi-VN` … */
+export function langTag(lang: TtsLang): string {
+  return bcp47For(lang)
+}
+
+/** Alternate primary subtags for a language whose phone locale differs. */
+const TAG_ALIASES: Record<string, string[]> = {
+  // Norwegian Bokmål is `nb` on Android, `no` in Deepgram and the catalog.
+  nb: ['no', 'nb'],
+  no: ['nb', 'no'],
+  zh: ['zh', 'cmn'],
+  he: ['he', 'iw'],
+}
+
+/**
+ * The phone voice for a language, exact region first (`ko-KR`, `vi-VN`), then
+ * any voice of that language, then a close locale of the same language.
+ */
 export function voiceFor(lang: TtsLang): SpeechSynthesisVoice | undefined {
-  const tag = LANG_TAG[lang].toLowerCase()
-  const prefix = lang
+  const tag = langTag(lang).toLowerCase()
+  const primary = tag.split('-')[0]
   const list = voices()
-  return (
+  const exact =
     list.find((v) => (v.lang ?? '').toLowerCase() === tag) ??
-    list.find((v) => (v.lang ?? '').toLowerCase().startsWith(prefix))
-  )
+    list.find((v) => (v.lang ?? '').toLowerCase().replace('_', '-') === tag)
+  if (exact) return exact
+  const sameLanguage =
+    list.find((v) => (v.lang ?? '').toLowerCase().startsWith(primary)) ??
+    TAG_ALIASES[primary]?.reduce<SpeechSynthesisVoice | undefined>(
+      (found, alias) => found ?? list.find((v) => (v.lang ?? '').toLowerCase().startsWith(alias)),
+      undefined,
+    )
+  return sameLanguage
 }
 
 export function hasVoice(lang: TtsLang): boolean {
@@ -117,7 +155,7 @@ function play(item: Item): boolean {
   } catch {
     return false
   }
-  utt.lang = LANG_TAG[item.lang]
+  utt.lang = langTag(item.lang)
   utt.rate = item.rate
   const voice = voiceFor(item.lang)
   if (voice) utt.voice = voice
@@ -190,15 +228,16 @@ export function testSpeak(lang: TtsLang, rate = DEFAULT_TTS_RATE): TtsTestResult
     }
   }
   stopSpeaking()
-  if (!speak(TTS_SAMPLES[lang], lang, rate)) {
+  if (!speak(TTS_SAMPLES[lang] ?? languageSample(lang), lang, rate)) {
     return { ok: false, message: '소리를 재생하지 못했습니다. 휴대폰 음량을 확인하세요.' }
   }
   const voice = voiceFor(lang)
   const name = voice?.name || voice?.lang || ''
+  const label = LABEL(lang)
   return {
     ok: true,
     message: name
-      ? `${LABEL[lang]} 음성(${name})으로 읽습니다. 안 들리면 음량과 이어폰을 확인하세요.`
-      : `${LABEL[lang]} 음성이 기기에 없어 기본 음성으로 읽습니다. 안 들리면 안드로이드 설정 → 언어 및 입력 → 텍스트 음성 변환에서 ${LABEL[lang]} 음성을 설치하세요.`,
+      ? `${label} 음성(${name})으로 읽습니다. 안 들리면 음량과 이어폰을 확인하세요.`
+      : `${label} 음성이 기기에 없어 기본 음성으로 읽습니다. 안 들리면 안드로이드 설정 → 언어 및 입력 → 텍스트 음성 변환에서 ${label} 음성을 설치하세요.`,
   }
 }

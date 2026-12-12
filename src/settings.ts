@@ -1,6 +1,7 @@
 import { GEMINI_DEFAULT_MODEL } from './gemini'
 import { DEEPGRAM_MODEL } from './deepgram'
 import { GROQ_CHAT_MODEL, GROQ_STT_MODEL } from './groq'
+import { DEFAULT_TARGET_LANG, isLanguageCode } from './languages'
 import type { LensOrder } from './lens'
 import type { ListenScene, Sensitivity } from './vad'
 
@@ -18,6 +19,12 @@ export type Mode = 'vnOnly' | 'both'
 
 export interface Settings {
   engine: Engine
+  /**
+   * The language the other person speaks: a catalog code (`vi`, `de`, `ja` …) or
+   * `auto` to let the engine detect it. 1.3.4 made this a setting; `vi` stays the
+   * default so an upgraded install behaves exactly as before.
+   */
+  targetLang: string
   /** Deepgram key (console.deepgram.com). Live recognition; free credit. */
   deepgramKey: string
   deepgramModel: string
@@ -45,8 +52,8 @@ export interface Settings {
   showMineOnLens: boolean
   /** Read the other person's Korean translation aloud (speechSynthesis). */
   ttsKo: boolean
-  /** Read my Korean, in Vietnamese, aloud for the other person. */
-  ttsVi: boolean
+  /** Read my Korean, in the other person's language, aloud for them. */
+  ttsTarget: boolean
   /** Speaking rate for both voice-reading directions. */
   ttsRate: number
 }
@@ -58,13 +65,21 @@ export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
  * block one of them, and a saved value that still equals one is that old
  * default rather than a choice the wearer made, so it moves to the current one.
  */
-const LEGACY_GROQ_CHAT_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']
+const LEGACY_GROQ_CHAT_MODELS = [
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  // Groq shut these down (Maverick 2026-03-09, Scout 2026-07-17); a device that
+  // saved 1.3.3's default must not keep asking for a model that no longer exists.
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+]
 
 export const DEFAULT_SETTINGS: Settings = {
   // Deepgram streams while the other person is still speaking, but it needs a
   // key with free credit; Groq stays the default for a fresh install because it
   // is free and needs no card.
   engine: 'groq',
+  targetLang: DEFAULT_TARGET_LANG,
   deepgramKey: '',
   deepgramModel: DEEPGRAM_MODEL,
   groqKey: '',
@@ -87,7 +102,7 @@ export const DEFAULT_SETTINGS: Settings = {
   // costs nothing and works with Bluetooth earbuds, but a silent start is the
   // safe default in a shop or on the street.
   ttsKo: false,
-  ttsVi: false,
+  ttsTarget: false,
   ttsRate: 1.05,
 }
 
@@ -103,6 +118,9 @@ export function parseSettings(raw: string | null | undefined): Settings {
       if (!s.groqKey && s.geminiKey) s.engine = 'gemini'
       s.micSource = 'phone'
     }
+    // A code this build does not know (or a hand-edited value) falls back to the
+    // language the app shipped with rather than breaking recognition.
+    if (!isLanguageCode(s.targetLang)) s.targetLang = DEFAULT_TARGET_LANG
     if (s.engine !== 'groq' && s.engine !== 'gemini' && s.engine !== 'deepgram') s.engine = 'groq'
     if (!['glasses', 'phone', 'browser'].includes(s.micSource)) s.micSource = 'phone'
     if (!['high', 'normal', 'low'].includes(s.sensitivity)) s.sensitivity = 'high'
@@ -130,12 +148,15 @@ export function parseSettings(raw: string | null | undefined): Settings {
     s.lensOrder = s.lensOrder === 'ko-vi' ? 'ko-vi' : 'vi-ko'
     s.showMineOnLens = !!s.showMineOnLens
     s.ttsKo = s.ttsKo === true
-    s.ttsVi = s.ttsVi === true
+    // 1.3.4 renamed ttsVi (a Vietnamese build) to ttsTarget (any language). A
+    // saved ttsVi is the same wish — read my Korean aloud for the other person —
+    // so it carries over; a saved ttsTarget wins if both are present.
+    const saved = obj as { ttsRate?: unknown; speechRate?: unknown; ttsVi?: unknown; ttsTarget?: unknown }
+    s.ttsTarget = typeof saved.ttsTarget === 'boolean' ? saved.ttsTarget : saved.ttsVi === true
     // 1.3.3 replaced the old autoSpeak/speechRate pair with ttsKo/ttsVi/ttsRate.
     // The old rate is still the wearer's choice, so carry it over; the old
     // autoSpeak switch is not carried over, because it also switched on Korean
     // recognition and now lives on its own card (off unless chosen).
-    const saved = obj as { ttsRate?: unknown; speechRate?: unknown }
     const oldRate = saved.speechRate
     if (
       typeof saved.ttsRate !== 'number' &&

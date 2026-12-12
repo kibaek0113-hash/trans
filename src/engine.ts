@@ -67,7 +67,7 @@ export async function translateAudio(
   if (s.engine === 'gemini') {
     // Gemini reads and translates in one request; partial audio is just a
     // shorter utterance for it.
-    return geminiTranslate(pcm, s.geminiKey, s.geminiModel, fetchFn)
+    return geminiTranslate(pcm, s.geminiKey, s.geminiModel, fetchFn, s.targetLang, opts.allowKorean)
   }
   return groqTranslate(
     pcm,
@@ -77,6 +77,7 @@ export async function translateAudio(
       chatModel: s.groqChatModel,
       allowKorean: opts.allowKorean,
       partial: opts.partial,
+      targetLang: s.targetLang,
     },
     fetchFn,
   )

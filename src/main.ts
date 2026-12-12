@@ -12,7 +12,8 @@ import {
 } from './engine'
 import { bodyGeometry, connectGlasses } from './glasses'
 import type { GeminiResult } from './gemini'
-import { suggestedChatModel } from './groq'
+import { koreanTarget, suggestedChatModel } from './groq'
+import { isAuto } from './languages'
 import { renderLens } from './lens'
 import { SETTINGS_KEY, parseSettings, type Mode, type MicSource, type Settings } from './settings'
 import type { ListenScene } from './vad'
@@ -31,13 +32,14 @@ import {
   setStatus,
   showGroqChatModel,
   showKeyCheck,
+  showPhotoError,
   showPhotoResult,
   showTtsTest,
 } from './ui'
 import { pcmToInt16, rms } from './vad'
 
 const RENDER_DELAY_MS = 120
-const DEFAULT_BODY = '베트남어로 말하면\n한국어 자막이 여기에 나옵니다.'
+const DEFAULT_BODY = '상대 말이 들리면\n한국어 자막이 여기에 나옵니다.'
 
 const glasses = await connectGlasses()
 
@@ -103,7 +105,8 @@ function scheduleRender() {
 async function renderNow() {
   const list = transcript.view()
   renderConversation(list, settings)
-  // Only Vietnamese speech reaches the lens (see lens.ts).
+  // The lens draws Korean, plus the original when its script is on the lens
+  // font (see lens.ts).
   const body =
     renderLens(list, {
       maxWidth: geo.maxWidth,
@@ -111,6 +114,7 @@ async function renderNow() {
       showMine: settings.showMineOnLens,
       bilingual: settings.bilingualLens,
       order: settings.lensOrder,
+      targetLang: settings.targetLang,
       measure: getTextWidth,
     }) || DEFAULT_BODY
   if (body !== lensBody) {
@@ -121,7 +125,9 @@ async function renderNow() {
 
 // ── Status text ─────────────────────────────────────────────────────────────
 function modeTag(): string {
-  return settings.mode === 'both' ? 'VN+KO' : 'VN→KO'
+  if (isAuto(settings.targetLang)) return settings.mode === 'both' ? '자동+KO' : '자동→KO'
+  const code = settings.targetLang.toUpperCase()
+  return settings.mode === 'both' ? `${code}+KO` : `${code}→KO`
 }
 
 function micTag(): string {
@@ -165,10 +171,10 @@ function onResult(r: GeminiResult, key: string) {
   // Only finished lines are read aloud (interim previews never are). Each side
   // is read in the language of the person who needs to hear it.
   if (paused || !u.translation) return
-  if (u.lang === 'vi' && settings.ttsKo) {
+  if (u.lang !== 'ko' && u.lang !== 'other' && settings.ttsKo) {
     speak(u.translation, 'ko', settings.ttsRate)
-  } else if (u.lang === 'ko' && settings.ttsVi) {
-    speak(u.translation, 'vi', settings.ttsRate)
+  } else if (u.lang === 'ko' && settings.ttsTarget) {
+    speak(u.translation, spokenTarget(), settings.ttsRate)
   }
 }
 
@@ -241,9 +247,9 @@ async function start() {
   }
 
   // My Korean is recognised when it is shown on the lens, in both-languages
-  // mode, or when its Vietnamese translation is read aloud for the other
-  // person — otherwise the voice switch alone would have nothing to speak.
-  const hearKorean = settings.mode === 'both' || settings.showMineOnLens || settings.ttsVi
+  // mode, or when its translation is read aloud for the other person — otherwise
+  // the voice switch alone would have nothing to speak.
+  const hearKorean = settings.mode === 'both' || settings.showMineOnLens || settings.ttsTarget
 
   stream =
     settings.engine === 'deepgram'
@@ -252,6 +258,7 @@ async function start() {
             apiKey: settings.deepgramKey,
             model: settings.deepgramModel,
             mode: settings.mode,
+            targetLang: settings.targetLang,
             hearKorean,
             scene: settings.listenScene,
             livePreview: settings.livePreview,
@@ -303,6 +310,30 @@ async function applyMode(mode: Mode) {
   persist(settings)
   await renderNow()
   if (stream && !paused) showLive()
+}
+
+/** The language my Korean is spoken in, for voice reading (`auto` → English). */
+function spokenTarget(): string {
+  return koreanTarget(settings.targetLang)
+}
+
+/**
+ * The other person's language changed: recognition, translation, the lens and
+ * the voice all rebuild, so the stream reconnects with the new Deepgram
+ * `language` / Whisper hint (start() only reopens the mic if it is off).
+ */
+async function applyTarget(code: string) {
+  if (settings.targetLang === code) return
+  settings = { ...settings, targetLang: code }
+  persist(settings)
+  lensBody = ''
+  await renderNow()
+  if (!hasEngineKey(settings)) {
+    setStatus('error', missingKeyMessage(settings))
+    await showLensStatus(missingKeyLens(settings))
+    return
+  }
+  await start()
 }
 
 async function applyMicSource(source: MicSource) {
@@ -396,6 +427,7 @@ mountUi(settings, glasses.isReal, {
   onMode: (mode) => void applyMode(mode),
   onMicChange: (source) => void applyMicSource(source),
   onScene: (scene) => void applyScene(scene),
+  onTarget: (code) => void applyTarget(code),
   onLens: (next) => {
     // My Korean has to be recognised, which is a connection setting, so only
     // that switch reconnects. The bilingual and order switches just redraw.
@@ -408,9 +440,9 @@ mountUi(settings, glasses.isReal, {
     else if (stream && !paused) showLive()
   },
   onTts: (next) => {
-    // Turning on "내 말 → 베트남어" asks the engine to hear Korean, which is a
+    // Turning on "내 말 → 상대 언어" asks the engine to hear Korean, which is a
     // connection setting: only that switch reconnects. The rate just persists.
-    const relearn = next.ttsVi !== settings.ttsVi
+    const relearn = next.ttsTarget !== settings.ttsTarget
     settings = next
     persist(settings)
     if (relearn) void start()
@@ -427,12 +459,19 @@ mountUi(settings, glasses.isReal, {
         // Korean only on the lens: a menu of eight items plus its Vietnamese
         // original would not fit, and the Korean is what the wearer reads. The
         // photo card under the button keeps the Vietnamese for reference.
-        transcript.add('vi', '', r.korean)
+        transcript.add(settings.targetLang === 'auto' ? 'auto' : settings.targetLang, '', r.korean)
         showPhotoResult(r.source, r.korean)
         setPhotoStatus(`${r.provider === 'groq' ? 'Groq' : 'Gemini'} · 완료`, 'ok')
         scheduleRender()
       })
-      .catch((e: unknown) => setPhotoStatus(errorInfo(e).message, 'error'))
+      .catch((e: unknown) => {
+        // The photo card carries the provider's own status and message: a short
+        // pill hid the reason ("번역이 안되") and left nothing to act on.
+        const info = errorInfo(e)
+        console.error('[photo] translation failed', e)
+        setPhotoStatus('사진 번역 실패', 'error')
+        showPhotoError(info.message)
+      })
   },
   onTogglePause: () => void togglePause(),
   onClear: () => {
@@ -441,7 +480,7 @@ mountUi(settings, glasses.isReal, {
   },
   onSpeak: () => {
     const text = transcript.lastKorean()?.translation ?? ''
-    if (!speak(text, 'vi', settings.ttsRate)) setStatus('error', '음성 읽기를 쓸 수 없습니다.')
+    if (!speak(text, spokenTarget(), settings.ttsRate)) setStatus('error', '음성 읽기를 쓸 수 없습니다.')
   },
   onCheckKey: (key, engine, model) => {
     if (!key) {

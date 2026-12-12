@@ -4,6 +4,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type Settings } from '../src/settings'
 import {
+  GROQ_VISION_MODELS,
   GEMINI_VISION_FALLBACK,
   GEMINI_VISION_MODEL,
   GROQ_VISION_FALLBACK,
@@ -117,15 +118,19 @@ describe('photo translation answer', () => {
 })
 
 describe('translatePhoto', () => {
-  it('prefers the saved Groq key and sends the photo to Llama 4 vision', async () => {
+  it('prefers the saved Groq key and sends the photo to the current Groq vision model', async () => {
     const fetchFn = vi.fn().mockResolvedValue(jsonResponse(GROQ_OK))
     const out = await translatePhoto(DATA, settings({ groqKey: 'gsk_1', geminiKey: 'AIza_1' }), fetchFn)
-    expect(out).toEqual({ source: 'Phở bò — 50.000đ', korean: '쌀국수 — 50,000동', provider: 'groq' })
+    expect(out).toMatchObject({ source: 'Phở bò — 50.000đ', korean: '쌀국수 — 50,000동', provider: 'groq' })
+    expect(out.model).toBe(GROQ_VISION_MODEL)
     expect(fetchFn).toHaveBeenCalledTimes(1)
     const [url, init] = fetchFn.mock.calls[0] as [string, RequestInit]
     expect(url).toContain('api.groq.com/openai/v1/chat/completions')
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer gsk_1')
     expect(JSON.parse(String(init.body)).model).toBe(GROQ_VISION_MODEL)
+    // 1.3.4: the Llama 4 names 1.3.3 asked for are gone from Groq, so the first
+    // attempt is not one of them.
+    expect(GROQ_VISION_MODEL).toBe('qwen/qwen3.8-27b')
   })
 
   it('retries the other Llama 4 model when the Groq account cannot use the first', async () => {
@@ -147,7 +152,11 @@ describe('translatePhoto', () => {
       .mockResolvedValueOnce(jsonResponse({ error: { message: 'internal error' } }, 500))
       .mockResolvedValueOnce(jsonResponse(GEMINI_OK))
     const out = await translatePhoto(DATA, settings({ groqKey: 'gsk_bad', geminiKey: 'AIza_1' }), fetchFn)
-    expect(out).toEqual({ source: 'Cà phê sữa — 30.000đ', korean: '연유 커피 — 30,000동', provider: 'gemini' })
+    expect(out).toMatchObject({
+      source: 'Cà phê sữa — 30.000đ',
+      korean: '연유 커피 — 30,000동',
+      provider: 'gemini',
+    })
     expect(fetchFn).toHaveBeenCalledTimes(2)
     const [url, init] = fetchFn.mock.calls[1] as [string, RequestInit]
     expect(url).toContain(`/models/${GEMINI_VISION_MODEL}:generateContent`)
@@ -195,13 +204,48 @@ describe('translatePhoto', () => {
     )
   })
 
-  it('says when the photo has no readable Vietnamese text', async () => {
+  it('says when the photo has no readable text', async () => {
     const fetchFn = vi
       .fn()
       .mockResolvedValue(jsonResponse({ choices: [{ message: { content: '{"source":"","korean":""}' } }] }))
     await expect(translatePhoto(DATA, settings({ groqKey: 'gsk_1' }), fetchFn)).rejects.toThrow(
-      /읽을 수 있는 베트남어 글자를 찾지 못했습니다/,
+      /읽을 수 있는 글자를 찾지 못했습니다/,
     )
+  })
+
+  it('finds a vision model through the key\'s own list when every known name is gone', async () => {
+    // The 1.3.3 failure this fixes: both Llama 4 names were shut down, so the
+    // app tried nothing else and the photo simply never translated.
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/models')) {
+        return jsonResponse({ data: [{ id: 'whisper-large-v3-turbo' }, { id: 'qwen/qwen3.9-30b' }] })
+      }
+      const model = JSON.parse(String(init?.body)).model as string
+      if (GROQ_VISION_MODELS.includes(model)) {
+        return jsonResponse({ error: { message: `The model '${model}' does not exist` } }, 404)
+      }
+      return jsonResponse(GROQ_OK)
+    })
+    const out = await translatePhoto(DATA, settings({ groqKey: 'gsk_1' }), fetchFn as unknown as typeof fetch)
+    expect(out.provider).toBe('groq')
+    expect(out.model).toBe('qwen/qwen3.9-30b')
+  })
+
+  it('explains a key with no vision model at all, with the status and the models tried', async () => {
+    const fetchFn = vi.fn(async (url: string) => {
+      if (url.endsWith('/models')) return jsonResponse({ data: [{ id: 'whisper-large-v3-turbo' }] })
+      return jsonResponse({ error: { message: 'model_not_found' } }, 404)
+    })
+    const err = await translatePhoto(DATA, settings({ groqKey: 'gsk_1' }), fetchFn as unknown as typeof fetch).catch(
+      (e: unknown) => e,
+    )
+    const msg = (err as VisionError).message
+    expect(msg).toMatch(/사진을 읽을 수 있는 모델을 찾지 못했습니다/)
+    expect(msg).toContain('HTTP 404')
+    expect(msg).toContain(GROQ_VISION_MODEL)
+    // No Gemini key was saved, so the message says what would fix it.
+    expect(msg).toContain('Gemini 키')
+    expect(msg).toContain('model_not_found')
   })
 
   it('reports an offline phone as a connection problem', async () => {

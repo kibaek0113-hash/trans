@@ -8,12 +8,12 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e1110'/%3E%3Cg fill='none' stroke='%235fe08a' stroke-width='2.5'%3E%3Ccircle cx='11' cy='17' r='5'/%3E%3Ccircle cx='21' cy='17' r='5'/%3E%3Cpath d='M16 17h0M6 15l2-4h16l2 4'/%3E%3C/g%3E%3C/svg%3E"
     />
-    <title>베트남어 통역 · VN Only Trans</title>
+    <title>다국어 통역 · Even G2 Trans</title>
   </head>
   <body>
     <header class="top">
       <div>
-        <h1>베트남어 통역</h1>
+        <h1>다국어 통역</h1>
         <div id="status" data-kind="idle">시작하는 중…</div>
       </div>
       <button id="pause-btn" type="button">일시정지</button>
@@ -23,6 +23,15 @@
       브라우저 미리보기입니다. 실제 안경 대신 아래 “렌즈 미리보기”에 자막이 나오고, 이 기기의 마이크를 씁니다.
       미리보기를 한 번 누르면 안경 탭, 두 번 누르면 두 번 탭과 같습니다.
     </p>
+
+    <section class="card lang">
+      <div class="row between">
+        <h2>상대방 언어</h2>
+        <span id="target-pill" class="pill">베트남어</span>
+      </div>
+      <select id="set-target" aria-label="상대방 언어"></select>
+      <p id="target-note" class="note"></p>
+    </section>
 
     <section class="card mic">
       <div class="row between">
@@ -48,14 +57,20 @@
         <h2>사진으로 번역</h2>
         <span id="photo-status" class="pill">대기</span>
       </div>
-      <button id="photo-btn" class="primary photo-btn" type="button">📷 사진/카메라 번역</button>
+      <div class="row">
+        <button id="photo-btn" class="primary photo-btn" type="button">📷 카메라로 찍기</button>
+        <button id="album-btn" class="ghost photo-btn" type="button">🖼️ 앨범에서 고르기</button>
+      </div>
       <input id="photo-input" type="file" accept="image/*" capture="environment" hidden />
+      <input id="album-input" type="file" accept="image/*" hidden />
       <div id="photo-result" hidden>
         <p id="photo-ko" class="photo-ko"></p>
         <p id="photo-vi" class="note" lang="vi"></p>
       </div>
-      <p class="note">
-        베트남어 메뉴·간판·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 사진은 기기에서 줄여서 바로 번역합니다.
+      <p id="photo-error" class="error" hidden></p>
+      <p id="photo-note" class="note">
+        메뉴·간판·라벨·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 사진은 기기에서 줄여서 바로 번역합니다.
+        카메라에서 돌아왔을 때 화면이 초기화되면 “앨범에서 고르기”를 쓰세요.
       </p>
     </section>
 
@@ -78,12 +93,12 @@
       <h2>안경에 띄울 말</h2>
       <div class="seg" role="tablist" aria-label="번역 모드">
         <button id="mode-vn" class="seg-btn" type="button" role="tab" aria-selected="true">
-          <b>베트남어만 안경에</b>
-          <small>베트남어 → 한국어만 렌즈로</small>
+          <b>상대 말만 안경에</b>
+          <small>상대 말 → 한국어만 렌즈로</small>
         </button>
         <button id="mode-both" class="seg-btn" type="button" role="tab" aria-selected="false">
-          <b>한국어도 폰에 표시</b>
-          <small>내 한국어 → 베트남어를 폰에 크게</small>
+          <b>내 말도 폰에 표시</b>
+          <small>내 한국어 → 상대 언어를 폰에 크게</small>
         </button>
       </div>
       <p id="mode-desc" class="note"></p>
@@ -96,16 +111,16 @@
       </label>
       <div id="order-seg" class="seg" role="tablist" aria-label="자막 순서">
         <button id="order-vi-ko" class="seg-btn" type="button" role="tab" aria-selected="true">
-          <b>베트남어 위 · 한국어 아래</b>
+          <b id="order-vi-ko-label">원문 위 · 한국어 아래</b>
           <small>상대가 한 말이 먼저</small>
         </button>
         <button id="order-ko-vi" class="seg-btn" type="button" role="tab" aria-selected="false">
-          <b>한국어 위 · 베트남어 아래</b>
+          <b id="order-ko-vi-label">한국어 위 · 원문 아래</b>
           <small>번역이 먼저</small>
         </button>
       </div>
       <label class="check">
-        <input id="set-mine" type="checkbox" /> 내 한국어 → 베트남어도 안경에 띄우기
+        <input id="set-mine" type="checkbox" /> <span id="mine-label">내 한국어 → 상대 언어도 안경에 띄우기</span>
       </label>
       <p id="lens-note" class="note"></p>
     </section>
@@ -113,10 +128,10 @@
     <section class="card tts">
       <h2>음성 읽기 (이어폰 · 스피커)</h2>
       <label class="check">
-        <input id="set-tts-ko" type="checkbox" /> 상대 말(베트남어) → 한국어로 읽어주기
+        <input id="set-tts-ko" type="checkbox" /> <span id="tts-ko-label">상대 말 → 한국어로 읽어주기</span>
       </label>
       <label class="check">
-        <input id="set-tts-vi" type="checkbox" /> 내 말(한국어) → 베트남어로 읽어주기
+        <input id="set-tts-vi" type="checkbox" /> <span id="tts-target-label">내 말(한국어) → 상대 언어로 읽어주기</span>
       </label>
       <label class="rate">
         읽기 속도
@@ -130,8 +145,8 @@
     </section>
 
     <section id="show-card" class="card show" hidden>
-      <h2>상대에게 보여주기 · Tiếng Việt</h2>
-      <p id="show-vi" class="vi placeholder" lang="vi">한국어로 말하면 베트남어 번역이 여기에 크게 나옵니다.</p>
+      <h2 id="show-title">상대에게 보여주기</h2>
+      <p id="show-vi" class="vi placeholder" lang="vi">한국어로 말하면 상대 언어 번역이 여기에 크게 나옵니다.</p>
       <p id="show-ko" class="ko-small"></p>
       <div class="row">
         <button id="speak-btn" type="button" disabled>🔊 다시 읽기</button>
@@ -146,7 +161,7 @@
         <button id="clear-btn" class="link" type="button">지우기</button>
       </div>
       <div id="log" aria-live="polite"></div>
-      <p class="note">흐린 말풍선은 베트남어가 아니라서 안경에 띄우지 않은 말입니다.</p>
+      <p class="note">흐린 말풍선은 선택한 언어가 아니라서 안경에 띄우지 않은 말입니다.</p>
     </section>
 
     <details id="settings-box" class="card">
@@ -163,6 +178,7 @@
             <b>Deepgram</b>은 말하는 도중에 바로 알아듣고(약 0.5초) 번역합니다. 무료 크레딧 키 하나면 되고, 번역은 저장된
             Groq 키가 있으면 그것으로, 없으면 무료 공개 번역으로 합니다. <b>Groq</b>은 카드 없이 무료이고 베트남에서도 그대로
             됩니다(구글 Gemini는 “User location is not supported”가 뜰 수 있음). 문장이 끝난 뒤 번역되는 방식입니다.
+            인식 언어는 맨 위 <b>상대방 언어</b>에서 고른 언어입니다(자동 감지 포함).
           </small>
         </label>
 
@@ -193,7 +209,7 @@
             <label>
               음성인식 모델
               <input id="set-deepgram-model" type="text" autocomplete="off" spellcheck="false" />
-              <small>기본 <code>nova-3</code> (베트남어 스트리밍). 그 모델을 쓸 수 없는 계정이면 <code>nova-2</code>로 자동 전환합니다.</small>
+              <small>기본 <code>nova-3</code> (선택한 언어의 스트리밍 인식, 자동 감지는 <code>multi</code>). 그 모델을 쓸 수 없는 계정이면 <code>nova-2</code>로 자동 전환합니다.</small>
             </label>
           </details>
         </div>
@@ -229,7 +245,7 @@
             <label>
               번역 모델
               <input id="set-groq-chat" type="text" autocomplete="off" spellcheck="false" />
-              <small>기본 <code>meta-llama/llama-4-maverick-17b-128e-instruct</code> — 가장 정확한 무료 번역 모델. 이 모델을 쓸 수 없는 계정이면 쓸 수 있는 가장 좋은 번역 모델로 자동 전환합니다. 말하는 중 임시 자막은 빠른 <code>llama-3.1-8b-instant</code>로 만듭니다. 더 정확하게: <code>llama-3.3-70b-versatile</code> (계정에서 허용될 때)</small>
+              <small>기본 <code>openai/gpt-oss-120b</code> — Groq이 권장하는 무료 번역 모델. 이 모델을 쓸 수 없는 계정이면 쓸 수 있는 가장 좋은 번역 모델로 자동 전환합니다. 말하는 중 임시 자막은 빠른 <code>openai/gpt-oss-20b</code>로 만듭니다.</small>
             </label>
           </details>
         </div>
@@ -289,9 +305,10 @@
         <div class="lens-body"></div>
       </div>
       <small>
-        렌즈는 576×288 픽셀이고 한 줄에 한글 40자, 베트남어 55자 남짓이 들어갑니다. 위에서 “원문 + 번역 같이
+        렌즈는 576×288 픽셀이고 한 줄에 한글 40자, 알파벳 55자 남짓이 들어갑니다. 위에서 “원문 + 번역 같이
         보기”를 켜면 두 줄로, 끄면 한국어 번역만 한 줄로 나옵니다. 말하는 도중에는 번역 줄 끝에 … 가 붙은 채로
-        먼저 올라가고, 문장이 끝나면 정리됩니다.
+        먼저 올라가고, 문장이 끝나면 정리됩니다. 키릴·그리스·태국·아랍·인도·일본어·중국어 글자는 안경 폰트에
+        없어서 안경에는 한국어만 나가고 원문은 폰 화면에 남습니다.
       </small>
     </details>
 
