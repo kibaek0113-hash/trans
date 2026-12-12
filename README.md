@@ -17,7 +17,7 @@ Even Realities G2 안경용 웹앱(Even Hub 플러그인)입니다.
 
    <img src="docs/install-qr.png" width="220" alt="설치 QR">
 
-   주소: `https://kibaek0113-hash.github.io/even-g2-vi-ko-translator/`
+   주소: `https://kibaek0113-hash.github.io/trans/`
 4. 앱이 열리면 **설정 · Gemini API 키**에 키를 붙여넣고 **키 확인** → **저장하고 다시 연결**.
 
 ## 사용법
@@ -72,7 +72,7 @@ npm run build      # dist/ (상대 경로 base './')
 `npm run dev` 후 컴퓨터 브라우저에서 열면 안경 없이도 “렌즈 미리보기”와 PC 마이크로 시험할 수 있습니다.
 실제 안경에서 개발 모드로 띄우려면 같은 Wi-Fi에서 `npx evenhub qr --url http://<PC IP>:5173`.
 
-`dist/`는 `gh-pages` 브랜치로 배포됩니다 (`.github/workflows/pages.yml`은 `main` 푸시 시 자동 빌드·배포용).
+`dist/`는 `gh-pages` 브랜치로 배포되고, GitHub Pages가 그 브랜치를 서빙합니다. 다시 배포할 때는 `./scripts/deploy-pages.sh`.
 
 ## 알아둘 점
 

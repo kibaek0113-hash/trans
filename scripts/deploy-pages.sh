@@ -6,7 +6,7 @@
 # Requires: node 20+, git and gh signed in to the account that owns the repo.
 set -euo pipefail
 
-REPO="${1:-kibaek0113-hash/even-g2-vi-ko-translator}"
+REPO="${1:-kibaek0113-hash/trans}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
