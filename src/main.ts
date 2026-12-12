@@ -720,6 +720,13 @@ async function translatePhotoNow(dataUrl: string): Promise<boolean> {
     console.error('[photo] translation failed', e)
     setPhotoStatus('사진 번역 실패', 'error')
     showPhotoError(info.message)
+    // A relayed photo leaves its “기다립니다” line on the lens otherwise, which
+    // reads as if nothing had arrived.
+    if (lensBody.startsWith('📡')) {
+      lensBody = '사진을 번역하지 못했습니다.\n폰 화면의 안내를 확인하세요.'
+      void glasses.setBody(lensBody)
+      void showLensStatus('사진 번역 실패 · 폰 화면 확인')
+    }
     return false
   }
 }
@@ -850,6 +857,8 @@ async function pollRelayOnce(): Promise<void> {
       setRelayNote('중계로 사진이 왔습니다. 번역합니다.', 'busy')
       if (await translatePhotoNow(dataUrl)) {
         setRelayNote('중계로 받은 사진을 번역했습니다.', 'ok')
+      } else {
+        setRelayNote('중계로 받은 사진을 번역하지 못했습니다. 폰 화면의 안내를 확인하세요.', 'error')
       }
       return
     }
