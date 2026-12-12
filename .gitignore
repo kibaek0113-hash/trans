@@ -3,3 +3,4 @@ dist
 *.ehpk
 .env.local
 .env.*.local
+.pack

@@ -112,16 +112,23 @@ export interface Transcription {
   avgLogprob?: number
 }
 
+// The answer is asked for as plain text on purpose. Groq validates a JSON mode
+// answer on its own server and rejects the whole call (HTTP 400,
+// `json_validate_failed`) when a small model's generation misses it, so no
+// `response_format` is sent at all and the sentence itself is the reply.
 export const CHAT_SYSTEM = `You are a live interpreter in the phone of a Korean traveler in Vietnam. You receive the transcript of ONE short utterance, spoken either by a Vietnamese person ("vi") or by the traveler ("ko"), plus a progress flag.
 
-Return ONLY a JSON object: {"translation": "..."}
+Answer with ONLY the translated sentence in plain text: no JSON, no braces, no markdown, no quotes, no label, no explanation.
 
 - vi -> natural, short spoken Korean in 해요체 for a tiny glasses lens. At most about 12 words. Never add commentary, never romanize.
 - ko -> natural, short spoken Vietnamese with full diacritics, the way a Vietnamese person would actually say it.
 - The transcript may be cut off mid-sentence (progress: "partial"). Translate what is there; do not invent the rest.
 - Keep names, numbers, prices and times exactly; write numbers as digits.
-- If the transcript is empty, noise, music, or not understandable speech, return {"translation": ""}.
-- No explanations, no notes, no markdown.`
+- If the transcript is empty, noise, music, or not understandable speech, answer with nothing at all.`
+
+/** Added on the second try when Groq's own JSON validator rejected the first answer. */
+export const CHAT_PLAIN_REMINDER =
+  'Reminder: reply with plain text only — just the translated sentence, no JSON object, no markdown.'
 
 const NOISE_PATTERNS: RegExp[] = [
   /^thank(s| you)?[.!]*$/i,
@@ -232,35 +239,81 @@ export function buildTranscriptionForm(wav: Uint8Array, model = GROQ_STT_MODEL):
   return form
 }
 
-export function buildChatRequest(original: string, lang: 'vi' | 'ko', model: string, partial = false) {
-  return {
-    model,
-    messages: [
-      { role: 'system', content: CHAT_SYSTEM },
-      { role: 'user', content: `language: ${lang}\nprogress: ${partial ? 'partial' : 'final'}\ntranscript: ${original}` },
-    ],
-    temperature: 0,
-    max_tokens: 200,
-    response_format: { type: 'json_object' },
+/**
+ * Request body for `/chat/completions`. It carries no `response_format`: the model
+ * is told to answer with the bare sentence, so nothing can fail Groq's JSON
+ * validator. `remind` adds the plain-text rule again for the retry after one of
+ * those failures.
+ */
+export function buildChatRequest(
+  original: string,
+  lang: 'vi' | 'ko',
+  model: string,
+  partial = false,
+  remind = false,
+) {
+  const messages = [
+    { role: 'system', content: CHAT_SYSTEM },
+    { role: 'user', content: `language: ${lang}\nprogress: ${partial ? 'partial' : 'final'}\ntranscript: ${original}` },
+  ]
+  if (remind) messages.push({ role: 'system', content: CHAT_PLAIN_REMINDER })
+  return { model, messages, temperature: 0, max_tokens: 200 }
+}
+
+/** Takes a `translation` field out of an answer that is JSON anyway, fenced or not. */
+function translationFromJson(s: string): string | undefined {
+  const candidates = [s]
+  const start = s.indexOf('{')
+  const end = s.lastIndexOf('}')
+  if (start >= 0 && end > start) candidates.push(s.slice(start, end + 1))
+  for (const c of candidates) {
+    try {
+      const o = JSON.parse(c) as { translation?: unknown } | null
+      if (o && typeof o === 'object' && typeof o.translation === 'string') return o.translation
+    } catch {
+      /* not JSON: the next candidate, or the plain sentence */
+    }
   }
+  return undefined
+}
+
+/** One sentence for the lens: no fences, no quotes, no label, no line breaks. */
+export function cleanAnswer(raw: string): string {
+  let s = raw.replace(/\r\n?/g, '\n').trim()
+  if (!s) return ''
+  // ```json … ```, ``` … ```: the model wrapped its sentence anyway.
+  const fence = s.match(/^```[a-zA-Z]*\s*\n?([\s\S]*?)\n?```$/)
+  if (fence) s = fence[1].trim()
+  const fromJson = translationFromJson(s)
+  if (fromJson !== undefined) s = fromJson
+  // A label the model put in front of the sentence ("translation: …").
+  s = s.replace(/^(?:translation|translated|korean|vietnamese|번역)\s*[:：]\s*/i, '')
+  // Straight or typographic quotes around the whole sentence.
+  s = s.replace(/^["'`“”‘’\s]+|["'`“”‘’\s]+$/g, '')
+  return s.replace(/\s+/g, ' ').trim()
 }
 
 export function parseChat(json: unknown): string {
-  const content =
-    (json as { choices?: { message?: { content?: string } }[] })?.choices?.[0]?.message?.content ?? ''
-  if (!content.trim()) return ''
-  try {
-    const o = JSON.parse(content) as { translation?: unknown }
-    if (typeof o.translation === 'string') return o.translation.trim()
-  } catch {
-    /* fall through: some models answer with the bare sentence */
-  }
-  return content.replace(/^["'`\s]+|["'`\s]+$/g, '').trim()
+  const content = (json as { choices?: { message?: { content?: unknown } }[] })?.choices?.[0]?.message
+    ?.content
+  const text = typeof content === 'string' ? content : ''
+  return cleanAnswer(text)
 }
 
 /** The account cannot use this model name (disabled, renamed, or not granted). */
 const MODEL_UNAVAILABLE =
   /model_not_found|does not exist|do not have access|no access to (this |the )?model|model_permission_blocked|decommissioned|invalid model|model[^.\n]*not found|model is not supported|unsupported model/i
+
+/**
+ * Groq's server-side JSON validator refused the model's generation. No request
+ * from this app asks for JSON any more, but a proxy in front of Groq can still
+ * impose the check, so an answer like this is retried once.
+ */
+export const JSON_VALIDATE_FAILED = /json_validate_failed|failed to validate json|failed_generation/i
+
+export function isJsonValidateFailure(status: number, message: string): boolean {
+  return status === 400 && JSON_VALIDATE_FAILED.test(message)
+}
 
 export function isModelMissing(status: number, message: string): boolean {
   if (MODEL_UNAVAILABLE.test(message)) return true
@@ -273,6 +326,9 @@ export function describeGroqError(status: number, message: string): GroqError {
   if (isModelMissing(status, message)) {
     return new GroqError('이 모델을 쓸 수 없습니다. 쓸 수 있는 모델로 다시 시도합니다.', false, true)
   }
+  if (isJsonValidateFailure(status, message)) {
+    return new GroqError('번역 모델이 번역문을 제대로 내지 못했습니다. 한 번 더 말해 주세요.', false)
+  }
   if (status === 401 || status === 403 || /invalid api key|unauthorized/i.test(message)) {
     return new GroqError('Groq API 키가 올바르지 않습니다. 설정에서 키를 확인하세요.', true)
   }
@@ -284,8 +340,13 @@ export function describeGroqError(status: number, message: string): GroqError {
 }
 
 async function readError(res: Response): Promise<string> {
-  const json = (await res.json().catch(() => ({}))) as { error?: { message?: string } }
-  return json?.error?.message ?? res.statusText
+  const json = (await res.json().catch(() => ({}))) as {
+    error?: { message?: string; code?: unknown }
+  }
+  const message = json?.error?.message ?? res.statusText
+  const code = typeof json?.error?.code === 'string' ? json.error.code : ''
+  // The code is what names a validation failure on some responses, so keep it.
+  return code && !message.includes(code) ? `${message} [${code}]` : message
 }
 
 export interface GroqOptions {
@@ -403,18 +464,37 @@ async function translateOnce(
   partial: boolean,
   fetchFn: typeof fetch,
 ): Promise<string> {
-  let res: Response
+  const first = await postChat(text, lang, apiKey, model, partial, fetchFn)
+  if (first.ok) return parseChat(await first.json().catch(() => ({})))
+  const failure = await readError(first)
+  if (!isJsonValidateFailure(first.status, failure)) throw describeGroqError(first.status, failure)
+  // Groq's validator refused the generation. Nothing here asked for JSON, so the
+  // whole call is repeated once with the plain-text rule spelled out again
+  // instead of failing the utterance in front of the traveler.
+  const retry = await postChat(text, lang, apiKey, model, partial, fetchFn, true)
+  if (retry.ok) return parseChat(await retry.json().catch(() => ({})))
+  throw describeGroqError(retry.status, await readError(retry))
+}
+
+/** POSTs one chat/completions call; a dead connection becomes a Korean error. */
+async function postChat(
+  text: string,
+  lang: 'vi' | 'ko',
+  apiKey: string,
+  model: string,
+  partial: boolean,
+  fetchFn: typeof fetch,
+  remind = false,
+): Promise<Response> {
   try {
-    res = await fetchFn(`${GROQ_BASE}/chat/completions`, {
+    return await fetchFn(`${GROQ_BASE}/chat/completions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildChatRequest(text, lang, model, partial)),
+      body: JSON.stringify(buildChatRequest(text, lang, model, partial, remind)),
     })
   } catch {
     throw new GroqError('인터넷 연결을 확인하세요.', false)
   }
-  if (!res.ok) throw describeGroqError(res.status, await readError(res))
-  return parseChat(await res.json().catch(() => ({})))
 }
 
 /**

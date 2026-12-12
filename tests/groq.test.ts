@@ -3,13 +3,17 @@ import {
   buildChatRequest,
   buildTranscriptionForm,
   cachedChatModel,
+  CHAT_PLAIN_REMINDER,
   CHAT_SYSTEM,
   checkApiKey,
   classify,
+  cleanAnswer,
+  describeGroqError,
   GROQ_CHAT_MODEL,
   GROQ_FAST_CHAT_MODEL,
   GROQ_STT_MODEL,
   GroqError,
+  isJsonValidateFailure,
   isModelMissing,
   isNoise,
   isRepetitive,
@@ -28,6 +32,10 @@ import { DEFAULT_SETTINGS, type Settings } from '../src/settings'
 
 const stt = (body: Record<string, unknown>) => new Response(JSON.stringify(body), { status: 200 })
 const chat = (translation: string) =>
+  new Response(JSON.stringify({ choices: [{ message: { content: translation } }] }), {
+    status: 200,
+  })
+const jsonChat = (translation: string) =>
   new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ translation }) } }] }), {
     status: 200,
   })
@@ -108,25 +116,53 @@ describe('requests', () => {
     expect(file.type).toBe('audio/wav')
   })
 
-  it('asks for a JSON translation and numbers the progress flag', () => {
+  it('asks for the bare sentence and never for a JSON response format', () => {
     const req = buildChatRequest('Bao nhiêu tiền?', 'vi', GROQ_CHAT_MODEL) as {
       model: string
-      messages: { content: string }[]
-      response_format: { type: string }
+      messages: { role: string; content: string }[]
+      response_format?: unknown
     }
     expect(req.model).toBe(GROQ_CHAT_MODEL)
-    expect(req.response_format.type).toBe('json_object')
+    // Groq validates JSON mode server-side and rejected small models' output.
+    expect(req.response_format).toBeUndefined()
     expect(req.messages[0].content).toBe(CHAT_SYSTEM)
+    expect(CHAT_SYSTEM).toContain('plain text')
+    expect(CHAT_SYSTEM).not.toContain('json_object')
     expect(req.messages[1].content).toContain('language: vi')
     expect(req.messages[1].content).toContain('progress: final')
   })
 
-  it('parses the chat answer, tolerating a bare sentence', () => {
-    expect(
-      parseChat({ choices: [{ message: { content: '{"translation":"얼마예요?"}' } }] }),
-    ).toBe('얼마예요?')
+  it('adds the plain-text reminder only on the retry', () => {
+    const plain = buildChatRequest('Bao nhiêu tiền?', 'vi', GROQ_CHAT_MODEL, true) as {
+      messages: { role: string; content: string }[]
+    }
+    const reminded = buildChatRequest('Bao nhiêu tiền?', 'vi', GROQ_CHAT_MODEL, true, true) as {
+      messages: { role: string; content: string }[]
+    }
+    expect(plain.messages).toHaveLength(2)
+    expect(reminded.messages).toHaveLength(3)
+    expect(reminded.messages[2]).toEqual({ role: 'system', content: CHAT_PLAIN_REMINDER })
+  })
+
+  it('parses a plain sentence and unwraps JSON, fences and quotes anyway', () => {
+    expect(parseChat({ choices: [{ message: { content: '얼마예요?' } }] })).toBe('얼마예요?')
+    expect(parseChat({ choices: [{ message: { content: '  얼마예요?\n' } }] })).toBe('얼마예요?')
+    expect(parseChat({ choices: [{ message: { content: '{"translation":"얼마예요?"}' } }] })).toBe('얼마예요?')
     expect(parseChat({ choices: [{ message: { content: '"얼마예요?"' } }] })).toBe('얼마예요?')
+    expect(parseChat({ choices: [{ message: { content: '“얼마예요?”' } }] })).toBe('얼마예요?')
+    expect(parseChat({ choices: [{ message: { content: '```json\n{"translation": "얼마예요?"}\n```' } }] })).toBe(
+      '얼마예요?',
+    )
+    expect(parseChat({ choices: [{ message: { content: '```\n얼마예요?\n```' } }] })).toBe('얼마예요?')
+    expect(parseChat({ choices: [{ message: { content: 'translation: 얼마예요?' } }] })).toBe('얼마예요?')
+    expect(parseChat({ choices: [{ message: { content: '이거\n얼마예요?' } }] })).toBe('이거 얼마예요?')
+    expect(parseChat({ choices: [{ message: { content: '{"translation":""}' } }] })).toBe('')
     expect(parseChat({})).toBe('')
+    expect(parseChat({ choices: [{ message: { content: null } }] })).toBe('')
+  })
+
+  it('leaves a sentence that merely contains braces alone', () => {
+    expect(cleanAnswer('{phở} 한 그릇 얼마예요?')).toBe('{phở} 한 그릇 얼마예요?')
   })
 })
 
@@ -209,6 +245,15 @@ describe('translateUtterance', () => {
     await expect(transcribeAudio(pcm, 'k', GROQ_STT_MODEL, limited)).rejects.toMatchObject({ fatal: false })
   })
 
+  it('reads a JSON answer that a model produced anyway', async () => {
+    const fetchFn = (async (url: string) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      return jsonChat('이거 얼마예요?')
+    }) as unknown as typeof fetch
+    const r = await translateUtterance(pcm, 'k', {}, fetchFn)
+    expect(r).toEqual({ language: 'vi', original: 'Bao nhiêu tiền?', translation: '이거 얼마예요?' })
+  })
+
   it('reports a broken connection in Korean', async () => {
     const offline = (async () => {
       throw new TypeError('fetch failed')
@@ -216,6 +261,86 @@ describe('translateUtterance', () => {
     const err = await translateText('xin chào', 'vi', 'k', GROQ_CHAT_MODEL, false, offline).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(GroqError)
     expect((err as GroqError).message).toContain('인터넷')
+  })
+})
+
+describe('Groq JSON validator failures', () => {
+  const pcm = new Int16Array(800).fill(500)
+  // The exact 400 Groq answered on the glasses until response_format was removed.
+  const jsonFailure = () =>
+    new Response(
+      JSON.stringify({
+        error: {
+          message:
+            "Failed to validate JSON. Please adjust your prompt. See 'failed_generation' for more details.",
+          type: 'invalid_request_error',
+          code: 'json_validate_failed',
+        },
+      }),
+      { status: 400 },
+    )
+
+  it('recognises the validator error without blaming the key or the model', () => {
+    expect(isJsonValidateFailure(400, "Failed to validate JSON. Please adjust your prompt.")).toBe(true)
+    expect(isJsonValidateFailure(400, 'json_validate_failed')).toBe(true)
+    expect(isJsonValidateFailure(400, 'Bad request')).toBe(false)
+    expect(isJsonValidateFailure(401, 'Failed to validate JSON')).toBe(false)
+    expect(describeGroqError(400, 'json_validate_failed')).toMatchObject({ fatal: false, modelMissing: false })
+  })
+
+  it('retries once with the plain-text reminder instead of failing the utterance', async () => {
+    const bodies: { messages: { role: string; content: string }[]; response_format?: unknown }[] = []
+    let chatCalls = 0
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Cái này bao nhiêu tiền?', language: 'vi' })
+      bodies.push(JSON.parse(String(init.body)))
+      chatCalls++
+      return chatCalls === 1 ? jsonFailure() : chat('이거 얼마예요?')
+    }) as unknown as typeof fetch
+
+    const r = await translateUtterance(pcm, 'k', {}, fetchFn)
+    expect(r).toEqual({ language: 'vi', original: 'Cái này bao nhiêu tiền?', translation: '이거 얼마예요?' })
+    expect(chatCalls).toBe(2)
+    expect(bodies[0].messages).toHaveLength(2)
+    expect(bodies[0].response_format).toBeUndefined()
+    expect(bodies[1].messages).toHaveLength(3)
+    expect(bodies[1].messages[2]).toEqual({ role: 'system', content: CHAT_PLAIN_REMINDER })
+    expect(bodies[1].response_format).toBeUndefined()
+  })
+
+  it('retries only once and then says so in Korean, without a model swap', async () => {
+    let chatCalls = 0
+    let listCalls = 0
+    const fetchFn = (async (url: string) => {
+      if (url.endsWith('/models')) {
+        listCalls++
+        return models(['llama-3.1-8b-instant', 'openai/gpt-oss-20b'])
+      }
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      chatCalls++
+      return jsonFailure()
+    }) as unknown as typeof fetch
+
+    const err = await translateUtterance(pcm, 'k', {}, fetchFn).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(GroqError)
+    expect((err as GroqError).message).toContain('한 번 더')
+    expect((err as GroqError).fatal).toBe(false)
+    expect(chatCalls).toBe(2)
+    expect(listCalls).toBe(0)
+  })
+
+  it('does not retry an ordinary 400', async () => {
+    let chatCalls = 0
+    const fetchFn = (async (url: string) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      chatCalls++
+      return new Response(JSON.stringify({ error: { message: 'Bad request' } }), { status: 400 })
+    }) as unknown as typeof fetch
+    const err = await translateText('Bao nhiêu tiền?', 'vi', 'k', GROQ_CHAT_MODEL, false, fetchFn).catch(
+      (e: unknown) => e,
+    )
+    expect(err).toBeInstanceOf(GroqError)
+    expect(chatCalls).toBe(1)
   })
 })
 
