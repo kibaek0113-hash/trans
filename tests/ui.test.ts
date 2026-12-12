@@ -9,12 +9,15 @@ import { DEFAULT_SETTINGS, type Settings } from '../src/settings'
 import { Transcript } from '../src/transcript'
 import {
   mountUi,
+  refreshRateNote,
   renderConversation,
   setDisplayOptions,
   setMicLevel,
   setMicLive,
   setMicSource,
   setMode,
+  setRelayNote,
+  setRelayWaiting,
   setScene,
   setLensOptions,
   setPauseButton,
@@ -23,26 +26,35 @@ import {
   setStatus,
   setSummaryBusy,
   setTtsOptions,
+  setVoiceReading,
   showGroqChatModel,
   showKeyCheck,
   showPhotoResult,
   showPhotoError,
+  showRatesNote,
+  showRelayCheck,
   showReplyNote,
   showSummary,
   showSummaryError,
   showTtsTest,
 } from '../src/ui'
 import { LANGUAGES } from '../src/languages'
+import { applyRates, parseRates, resetRates } from '../src/currency'
+
+/** A small, real-shaped open.er-api.com answer for the rate-note test. */
+const LIVE_PAYLOAD = {
+  result: 'success',
+  time_last_update_utc: 'Sat, 12 Dec 2026 00:02:32 +0000',
+  rates: { KRW: 1, VND: 19.655389, USD: 0.000755, JPY: 0.121672, EUR: 0.000698, THB: 0.025621, CNY: 0.005026 },
+}
 
 const html = readFileSync(join(process.cwd(), 'index.html'), 'utf8')
 const bodyHtml = html
   .slice(html.indexOf('<body>') + 6, html.indexOf('</body>'))
   .replace(/<script[\s\S]*?<\/script>/g, '')
 
-function mount(overrides: Partial<Settings> = {}) {
-  document.body.innerHTML = bodyHtml
-  const settings: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_KEY', ...overrides }
-  const handlers = {
+function makeHandlers() {
+  return {
     onSave: vi.fn(),
     onMode: vi.fn(),
     onMicChange: vi.fn(),
@@ -59,7 +71,17 @@ function mount(overrides: Partial<Settings> = {}) {
     onDisplay: vi.fn(),
     onSummary: vi.fn(),
     onSummaryLens: vi.fn(),
+    onRelay: vi.fn(),
+    onRelayCheck: vi.fn(),
+    onStopVoice: vi.fn(),
+    onRatesRefresh: vi.fn(),
   }
+}
+
+function mount(overrides: Partial<Settings> = {}) {
+  document.body.innerHTML = bodyHtml
+  const settings: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_KEY', ...overrides }
+  const handlers = makeHandlers()
   mountUi(settings, true, handlers)
   return { settings, handlers }
 }
@@ -362,24 +384,7 @@ describe('phone screen', () => {
 
   it('opens the lens preview and mimics taps in the browser preview', () => {
     document.body.innerHTML = bodyHtml
-    const handlers = {
-      onSave: vi.fn(),
-      onMode: vi.fn(),
-      onMicChange: vi.fn(),
-      onScene: vi.fn(),
-      onTarget: vi.fn(),
-      onLens: vi.fn(),
-      onTts: vi.fn(),
-      onTtsTest: vi.fn(),
-      onPhoto: vi.fn(),
-      onTogglePause: vi.fn(),
-      onClear: vi.fn(),
-      onSpeak: vi.fn(),
-      onCheckKey: vi.fn(),
-      onDisplay: vi.fn(),
-      onSummary: vi.fn(),
-      onSummaryLens: vi.fn(),
-    }
+    const handlers = makeHandlers()
     mountUi({ ...DEFAULT_SETTINGS, micSource: 'browser' }, false, handlers)
     expect(document.querySelector<HTMLElement>('#preview-note')?.hidden).toBe(false)
     expect(document.querySelector<HTMLDetailsElement>('#lens-box')?.open).toBe(true)
@@ -723,5 +728,145 @@ describe('phone screen', () => {
     expect(note.getAttribute('data-kind')).toBe('error')
     showReplyNote('')
     expect(note.hidden).toBe(true)
+  })
+})
+
+describe('1.3.6: relay button, voice stop and rate refresh', () => {
+  it('hides 📡 until an address and a token are saved', () => {
+    mount()
+    expect(document.querySelector<HTMLButtonElement>('#relay-btn')!.hidden).toBe(true)
+
+    document.body.innerHTML = bodyHtml
+    const handlers = makeHandlers()
+    mountUi({ ...DEFAULT_SETTINGS, relayUrl: 'https://txdenton.vercel.app' }, true, handlers)
+    expect(document.querySelector<HTMLButtonElement>('#relay-btn')!.hidden).toBe(true)
+
+    document.body.innerHTML = bodyHtml
+    mountUi(
+      { ...DEFAULT_SETTINGS, relayUrl: 'https://txdenton.vercel.app', relayToken: '123456' },
+      true,
+      handlers,
+    )
+    expect(document.querySelector<HTMLButtonElement>('#relay-btn')!.hidden).toBe(false)
+  })
+
+  it('opens and closes the 2-minute window with the same button', () => {
+    const { handlers } = mount({ relayUrl: 'https://txdenton.vercel.app', relayToken: '123456' })
+    const btn = document.querySelector<HTMLButtonElement>('#relay-btn')!
+    btn.click()
+    expect(handlers.onRelay).toHaveBeenCalledWith(true)
+
+    setRelayWaiting(true, 119_000)
+    expect(btn.textContent).toContain('중계 대기 중')
+    expect(btn.textContent).toContain('1:59')
+    btn.click()
+    expect(handlers.onRelay).toHaveBeenCalledWith(false)
+
+    setRelayWaiting(false)
+    expect(btn.textContent).toContain('잠금없이 사진 받기')
+    expect(btn.dataset.on).toBe('false')
+  })
+
+  it('shows the relay wait note and its result', () => {
+    mount({ relayUrl: 'https://txdenton.vercel.app', relayToken: '123456' })
+    const note = document.querySelector<HTMLElement>('#relay-note')!
+    expect(note.hidden).toBe(true)
+    setRelayNote('중계로 사진이 왔습니다. 번역합니다.', 'busy')
+    expect(note.hidden).toBe(false)
+    expect(note.textContent).toContain('번역합니다')
+    setRelayNote('')
+    expect(note.hidden).toBe(true)
+    // The button's own note is the one cleared when the window closes.
+    setRelayNote('대기 끝', 'ok')
+    setRelayWaiting(false)
+    expect(note.hidden).toBe(true)
+  })
+
+  it('checks the relay address and token from the settings form', () => {
+    const { handlers } = mount()
+    document.querySelector<HTMLInputElement>('#set-relay-url')!.value = 'txdenton.vercel.app'
+    document.querySelector<HTMLInputElement>('#set-relay-token')!.value = 'abcdef'
+    document.querySelector<HTMLButtonElement>('#relay-check-btn')!.click()
+    expect(handlers.onRelayCheck).toHaveBeenCalledWith('txdenton.vercel.app', 'abcdef')
+
+    showRelayCheck('중계 서버 연결됨 · KV 저장소', 'ok')
+    const note = document.querySelector<HTMLElement>('#relay-check-note')!
+    expect(note.textContent).toContain('KV')
+    expect(note.dataset.kind).toBe('ok')
+  })
+
+  it('makes a 32-character token and saves it at once', () => {
+    const { handlers } = mount()
+    document.querySelector<HTMLButtonElement>('#relay-token-gen')!.click()
+    const token = document.querySelector<HTMLInputElement>('#set-relay-token')!.value
+    expect(token).toMatch(/^[0-9a-f]{32}$/)
+    expect(handlers.onSave).toHaveBeenCalledWith(expect.objectContaining({ relayToken: token }))
+    expect(document.querySelector('#relay-check-note')?.textContent).toContain('토큰을 만들었습니다')
+  })
+
+  it('saves the relay address, token and webhook with the form', () => {
+    const { handlers } = mount()
+    document.querySelector<HTMLInputElement>('#set-relay-url')!.value = 'https://txdenton.vercel.app'
+    document.querySelector<HTMLInputElement>('#set-relay-token')!.value = 'abcdef'
+    document.querySelector<HTMLInputElement>('#set-tts-webhook')!.value = 'https://trigger.macrodroid.com/a/b'
+    document.querySelector<HTMLFormElement>('#settings-form')!.dispatchEvent(new Event('submit'))
+    expect(handlers.onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        relayUrl: 'https://txdenton.vercel.app',
+        relayToken: 'abcdef',
+        ttsWebhookUrl: 'https://trigger.macrodroid.com/a/b',
+      }),
+    )
+    // The relay button appears on the same save, not after a restart.
+    expect(document.querySelector<HTMLButtonElement>('#relay-btn')!.hidden).toBe(false)
+  })
+
+  it('lets ⏹ 정지 cut a line the phone is reading', () => {
+    const { handlers } = mount({ ttsWebhookUrl: 'https://trigger.macrodroid.com/a/b' })
+    const stop = document.querySelector<HTMLButtonElement>('#tts-stop-btn')!
+    // A saved webhook alone makes 정지 usable: MacroDroid never reports its end.
+    expect(stop.disabled).toBe(false)
+    stop.click()
+    expect(handlers.onStopVoice).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('#tts-webhook-note')?.textContent).toContain('MacroDroid')
+  })
+
+  it('keeps 정지 off when no voice can be made at all', () => {
+    mount()
+    expect(document.querySelector<HTMLButtonElement>('#tts-stop-btn')!.disabled).toBe(true)
+    setVoiceReading(false)
+    expect(document.querySelector<HTMLButtonElement>('#tts-stop-btn')!.disabled).toBe(true)
+  })
+
+  it('turns 정지 on while this screen reads a line', () => {
+    mount()
+    setVoiceReading(true)
+    expect(document.querySelector<HTMLButtonElement>('#tts-stop-btn')!.disabled).toBe(false)
+    setVoiceReading(false)
+    expect(document.querySelector<HTMLButtonElement>('#tts-stop-btn')!.disabled).toBe(true)
+  })
+
+  it('asks for today\u2019s rates from the 대화 card and reports the answer', () => {
+    const { handlers } = mount()
+    document.querySelector<HTMLButtonElement>('#rates-refresh-btn')!.click()
+    expect(handlers.onRatesRefresh).toHaveBeenCalledTimes(1)
+
+    showRatesNote('실시간 환율을 받았습니다 · 1,000동 ≈ 50.9원', 'ok')
+    const note = document.querySelector<HTMLElement>('#rates-note')!
+    expect(note.textContent).toContain('실시간 환율')
+    expect(note.dataset.kind).toBe('ok')
+
+    showRatesNote('실시간 환율을 받지 못했습니다', 'error')
+    expect(note.dataset.kind).toBe('error')
+  })
+
+  it('draws the rate note from the live table once it arrives', () => {
+    mount()
+    const note = () => document.querySelector('#krw-note')!.textContent ?? ''
+    expect(note()).toContain('2026년 기준')
+    applyRates(parseRates(LIVE_PAYLOAD)!)
+    refreshRateNote()
+    expect(note()).toContain('실시간 환율 적용')
+    resetRates()
   })
 })

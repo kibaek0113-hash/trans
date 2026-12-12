@@ -1,13 +1,42 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   CURRENCY_RATES,
+  RATES_URL,
   annotateKrw,
+  applyRates,
+  fetchLiveRates,
   findPrices,
   firstKrw,
+  formatRateTime,
   formatWon,
+  krwPerUnit,
   parseAmount,
+  parseRates,
   rateNote,
+  ratesSource,
+  resetRates,
 } from '../src/currency'
+
+// Every test starts from the 2026 table: a live answer kept by one test must not
+// leak into the next one.
+afterEach(() => resetRates())
+
+/** The shape open.er-api.com really answers with (trimmed to what we read). */
+const LIVE = {
+  result: 'success',
+  provider: 'https://www.exchangerate-api.com',
+  time_last_update_utc: 'Sat, 12 Dec 2026 00:02:32 +0000',
+  base_code: 'KRW',
+  rates: {
+    KRW: 1,
+    VND: 19.655389,
+    USD: 0.000755,
+    JPY: 0.121672,
+    EUR: 0.000698,
+    THB: 0.025621,
+    CNY: 0.005026,
+  },
+}
 
 describe('parseAmount', () => {
   it('reads plain, comma-grouped and Vietnamese dot-grouped numbers', () => {
@@ -83,6 +112,103 @@ describe('findPrices', () => {
     expect(CURRENCY_RATES.THB.krwPerUnit).toBe(41)
     expect(CURRENCY_RATES.CNY.krwPerUnit).toBe(196)
     expect(rateNote()).toContain('1,000동 ≈ 50.5원')
+  })
+})
+
+describe('live rates (1.3.6)', () => {
+  it('inverts the provider: its rates are "1 KRW = X", ours "won for one unit"', () => {
+    const parsed = parseRates(LIVE)
+    expect(parsed).not.toBeNull()
+    expect(parsed!.rates.VND).toBeCloseTo(1 / 19.655389, 6)
+    expect(parsed!.rates.USD).toBeCloseTo(1 / 0.000755, 6)
+    expect(parsed!.updatedAt).toBe(Date.parse('Sat, 12 Dec 2026 00:02:32 +0000'))
+  })
+
+  it('refuses a partial, broken or failed payload instead of converting one currency wrong', () => {
+    expect(parseRates(null)).toBeNull()
+    expect(parseRates({})).toBeNull()
+    expect(parseRates({ result: 'error' })).toBeNull()
+    expect(parseRates({ ...LIVE, rates: { ...LIVE.rates, USD: undefined } })).toBeNull()
+    expect(parseRates({ ...LIVE, rates: { ...LIVE.rates, USD: 0 } })).toBeNull()
+    expect(parseRates({ ...LIVE, rates: { ...LIVE.rates, USD: 'cheap' } })).toBeNull()
+  })
+
+  it('falls back to the local clock when the provider sends no usable time', () => {
+    const parsed = parseRates({ ...LIVE, time_last_update_utc: 'yesterday' }, 1_700_000_000_000)
+    expect(parsed!.updatedAt).toBe(1_700_000_000_000)
+  })
+
+  it('keeps the fetched rates for every conversion and says so', () => {
+    expect(ratesSource()).toBe('fallback')
+    applyRates(parseRates(LIVE)!)
+    expect(ratesSource()).toBe('live')
+    expect(krwPerUnit('USD')).toBeCloseTo(1324.5, 1)
+
+    // 35만 동 at the live rate (50.88원 per 1,000đ) is still "약 1.8만 원";
+    // $20 is 2.6만 원 at 1,325원, not 2.8만 원 at the 2026 table.
+    expect(annotateKrw('$20')).toBe('$20 (약 2.6만 원)')
+    const note = rateNote()
+    expect(note).toContain('실시간 환율 적용')
+    expect(note).toContain('1,000동 ≈ 50.9원')
+    expect(note).toContain('1달러 ≈ 1,325원')
+    expect(note).not.toContain('2026년 기준')
+  })
+
+  it('goes back to the table on reset (the app never calls it, tests do)', () => {
+    applyRates(parseRates(LIVE)!)
+    resetRates()
+    expect(ratesSource()).toBe('fallback')
+    expect(krwPerUnit('USD')).toBe(1420)
+    expect(rateNote()).toContain('2026년 기준')
+  })
+
+  it('formats the provider time in the wearer\u2019s own clock', () => {
+    const ms = new Date(2026, 11, 13, 4, 2).getTime()
+    expect(formatRateTime(ms)).toBe('12/13 04:02')
+    expect(formatRateTime(Number.NaN)).toBe('')
+  })
+
+  it('fetches, keeps and reports the rates', async () => {
+    const seen: string[] = []
+    const f = async (url: string) => {
+      seen.push(url)
+      return new Response(JSON.stringify(LIVE), { status: 200 })
+    }
+    const result = await fetchLiveRates(f)
+    expect(result).toMatchObject({ ok: true, source: 'live' })
+    expect(result.message).toContain('1,000동 ≈ 50.9원')
+    expect(seen).toEqual([RATES_URL])
+    expect(ratesSource()).toBe('live')
+  })
+
+  it('keeps the fallback and explains why when the network fails', async () => {
+    const offline = async () => {
+      throw new Error('offline')
+    }
+    const result = await fetchLiveRates(offline)
+    expect(result.ok).toBe(false)
+    expect(result.source).toBe('fallback')
+    expect(result.message).toContain('저장된 기준 환율')
+    expect(ratesSource()).toBe('fallback')
+
+    const refused = async () => new Response('nope', { status: 503 })
+    expect((await fetchLiveRates(refused)).message).toContain('503')
+
+    const odd = async () => new Response('{"result":"error"}', { status: 200 })
+    const oddResult = await fetchLiveRates(odd)
+    expect(oddResult.ok).toBe(false)
+    expect(oddResult.message).toContain('형식')
+  })
+
+  it('does not throw away the last live rates when a later refresh fails', async () => {
+    applyRates(parseRates(LIVE)!)
+    const offline = async () => {
+      throw new Error('offline')
+    }
+    const result = await fetchLiveRates(offline)
+    expect(result.source).toBe('live')
+    expect(result.message).toContain('마지막으로 받은 환율')
+    expect(krwPerUnit('USD')).toBeCloseTo(1324.5, 1)
   })
 })
 

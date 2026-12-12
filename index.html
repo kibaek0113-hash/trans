@@ -77,6 +77,10 @@
         <p id="photo-vi" class="note" lang="vi"></p>
       </div>
       <p id="photo-error" class="error" hidden></p>
+      <button id="relay-btn" class="ghost photo-btn" type="button" hidden>
+        📡 잠금없이 사진 받기 (2분 대기)
+      </button>
+      <p id="relay-note" class="note" hidden></p>
       <p id="photo-note" class="note">
         메뉴·간판·라벨·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 📷 바로 찍으면 이 화면 안에서 찍어 바로
         번역합니다. 카메라가 열리지 않으면 “🖼️ 앨범에서 고르기”를 쓰세요.
@@ -164,7 +168,12 @@
         <button id="tts-test-ko" class="ghost" type="button">🔊 한국어 소리 테스트</button>
         <button id="tts-test-vi" class="ghost" type="button">🔊 베트남어 소리 테스트</button>
       </div>
+      <div class="row">
+        <button id="tts-stop-btn" class="ghost" type="button" disabled>⏹ 정지</button>
+        <span class="note inline">안경 다리 두 번 탭으로도 멈춥니다.</span>
+      </div>
       <p id="tts-test-note" class="note">블루투스 이어폰을 끼우면 상대방/내가 소리로 바로 들을 수 있습니다.</p>
+      <p id="tts-webhook-note" class="note"></p>
     </section>
 
     <section id="show-card" class="card show" hidden>
@@ -194,6 +203,10 @@
       <label class="check">
         <input id="set-krw" type="checkbox" checked /> 💰 현지 화폐 → 원화 환산 (약 …원)
       </label>
+      <div class="row">
+        <button id="rates-refresh-btn" class="link" type="button">🔄 환율 새로고침</button>
+        <span id="rates-note" class="note inline"></span>
+      </div>
       <p id="krw-note" class="note"></p>
       <p id="reply-note" class="note" hidden></p>
       <p id="copy-note" class="note" hidden></p>
@@ -337,6 +350,59 @@
         <label class="check">
           <input id="set-live" type="checkbox" /> 동시통역처럼 말하는 도중에도 자막 갱신 (Deepgram은 약 0.7초마다)
         </label>
+
+        <fieldset class="relay-fields">
+          <legend>중계 서버 · 잠금 없이 사진 받기 (선택)</legend>
+          <small>
+            폰을 잠가도 사진을 찍어 번역하려면, 이 폰만의 중계 방이 필요합니다. Vercel에 올린
+            <code>api/relay.js</code> 주소와 이 폰만의 토큰을 넣으면 사진 카드에 “📡 잠금없이 사진 받기”가 생깁니다.
+            둘 다 비우면 이 기능은 꺼집니다.
+          </small>
+          <label>
+            중계 서버 주소
+            <input
+              id="set-relay-url"
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://txdenton.vercel.app"
+            />
+            <small>주소 뒤의 <code>/api/relay</code> 는 붙여도 붙이지 않아도 됩니다.</small>
+          </label>
+          <label>
+            내 토큰 (6자 이상)
+            <span class="field">
+              <input
+                id="set-relay-token"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="토큰 만들기를 누르세요"
+              />
+              <button id="relay-token-gen" type="button" class="ghost">토큰 만들기</button>
+            </span>
+          </label>
+          <div class="row">
+            <button id="relay-check-btn" type="button" class="ghost">중계 서버 확인</button>
+            <span id="relay-check-note" class="note inline"></span>
+          </div>
+          <label>
+            MacroDroid 이어폰 읽기 웹훅 주소 (선택)
+            <input
+              id="set-tts-webhook"
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://trigger.macrodroid.com/..."
+            />
+            <small>
+              Even 앱 화면에는 음성 엔진이 없습니다. 이 주소를 넣으면 번역을 폰의 음성으로 읽어 이어폰으로 들려줍니다
+              (번역 본문만, <code>text=</code> 같은 꼬리표 없이 POST). 정지·두 번 탭은 같은 주소로
+              <code>__STOP__</code> 을 보냅니다.
+            </small>
+          </label>
+        </fieldset>
+
         <button type="submit" class="primary">저장하고 다시 연결</button>
         <p id="save-note" class="note"></p>
       </form>
@@ -352,7 +418,9 @@
         렌즈는 576×288 픽셀이고 한 줄에 한글 40자, 알파벳 55자 남짓이 들어갑니다. 위에서 “원문 + 번역 같이
         보기”를 켜면 두 줄로, 끄면 한국어 번역만 한 줄로 나옵니다. 말하는 도중에는 번역 줄 끝에 … 가 붙은 채로
         먼저 올라가고, 문장이 끝나면 정리됩니다. 키릴·그리스·태국·아랍·인도·일본어·중국어 글자는 안경 폰트에
-        없어서 안경에는 한국어만 나가고 원문은 폰 화면에 남습니다.
+        없어서 안경에는 한국어만 나가고 원문은 폰 화면에 남습니다. 안경 다리를 톡 누르면 일시정지, 두 번
+        탭하면 읽기를 멈춥니다. 말이 없으면 위에서 고른 시간(기본 10초) 뒤 안경 화면을 비우며, 사진 번역도
+        같은 시간 뒤에 비웁니다.
       </small>
     </details>
 

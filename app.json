@@ -2,7 +2,7 @@
   "package_id": "com.gyeongmindamu.vnonlytrans",
   "edition": "202601",
   "name": "VN Only Trans",
-  "version": "1.3.5",
+  "version": "1.3.6",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
@@ -20,14 +20,17 @@
     },
     {
       "name": "network",
-      "desc": "Streams speech to Deepgram for live recognition in the selected language, or sends utterances to Groq or Gemini, translates foreign speech to Korean and my Korean into the selected language via Groq or public translation, and reads text in a photo with a Groq or Gemini vision model.",
+      "desc": "Streams speech to Deepgram or Groq/Gemini, translates speech and my Korean, reads text in a photo, fetches today's exchange rates, and - only when you set it up - uses your own photo relay server and MacroDroid webhook.",
       "whitelist": [
         "https://api.deepgram.com",
         "wss://api.deepgram.com",
         "https://api.groq.com",
         "https://generativelanguage.googleapis.com",
         "https://translate.googleapis.com",
-        "https://api.mymemory.translated.net"
+        "https://api.mymemory.translated.net",
+        "https://open.er-api.com",
+        "https://txdenton.vercel.app",
+        "https://trigger.macrodroid.com"
       ]
     }
   ],

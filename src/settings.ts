@@ -4,6 +4,7 @@ import { GROQ_CHAT_MODEL, GROQ_STT_MODEL } from './groq'
 import { DEFAULT_TARGET_LANG, isLanguageCode } from './languages'
 import type { LensDensity, LensOrder } from './lens'
 import type { ListenScene, Sensitivity } from './vad'
+import { isValidToken, normalizeRelayUrl, normalizeWebhookUrl } from './relay'
 
 export type MicSource = 'glasses' | 'phone' | 'browser'
 
@@ -71,6 +72,15 @@ export interface Settings {
    * phone keeps the whole conversation; this is for the wearer's field of view.
    */
   autoClearSec: number
+  /**
+   * 1.3.6 Vercel relay base, e.g. `https://txdenton.vercel.app` ('' = off). With
+   * it and a token, the phone may be locked while MacroDroid takes the photo.
+   */
+  relayUrl: string
+  /** This phone's room name on the relay; 6+ characters, made on the phone. */
+  relayToken: string
+  /** MacroDroid trigger URL that reads a line through the phone's own voice. */
+  ttsWebhookUrl: string
 }
 
 export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
@@ -125,6 +135,11 @@ export const DEFAULT_SETTINGS: Settings = {
   showReplies: false,
   showKrw: true,
   autoClearSec: 10,
+  // 1.3.6: the relay and the MacroDroid voice are opt-in; both start empty and
+  // nothing is sent anywhere until the wearer pastes an address.
+  relayUrl: '',
+  relayToken: '',
+  ttsWebhookUrl: '',
 }
 
 export function parseSettings(raw: string | null | undefined): Settings {
@@ -200,8 +215,26 @@ export function parseSettings(raw: string | null | undefined): Settings {
       typeof clear === 'number' && Number.isFinite(clear) && clear >= 0 && clear <= 600
         ? Math.round(clear)
         : DEFAULT_SETTINGS.autoClearSec
+    // 1.3.6: an address pasted with a stray `/api/relay` or trailing slash is
+    // reduced to the base, and anything that is not http(s) is dropped rather
+    // than kept as a broken setting.
+    s.relayUrl = normalizeRelayUrl(s.relayUrl)
+    s.relayToken = typeof s.relayToken === 'string' ? s.relayToken.trim() : ''
+    // A saved token that is too short is kept as typed so the wearer can see
+    // what is wrong, but `hasRelay` stays false until it is usable.
+    s.ttsWebhookUrl = normalizeWebhookUrl(s.ttsWebhookUrl)
     return s
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
+}
+
+/** True when the relay has both an address and a usable room name. */
+export function hasRelay(s: Settings): boolean {
+  return !!normalizeRelayUrl(s.relayUrl) && isValidToken(s.relayToken)
+}
+
+/** True when a MacroDroid webhook can read a line through the phone. */
+export function hasSpeechWebhook(s: Settings): boolean {
+  return !!normalizeWebhookUrl(s.ttsWebhookUrl)
 }

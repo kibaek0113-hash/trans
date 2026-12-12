@@ -15,28 +15,57 @@ import type { GeminiResult } from './gemini'
 import { koreanTarget, suggestedChatModel } from './groq'
 import { isAuto } from './languages'
 import { lensMaxLines, renderLens } from './lens'
+import { photoToDataUrl } from './photo'
+import {
+  RELAY_ARM_SECONDS,
+  RELAY_POLL_MS,
+  armRelay,
+  checkRelay,
+  disarmRelay,
+  fetchRelayPhoto,
+  isValidToken,
+  normalizeRelayUrl,
+  normalizeWebhookUrl,
+  pollRelay,
+  sendSpeechWebhook,
+  sendStopWebhook,
+} from './relay'
+import { fetchLiveRates } from './currency'
 import { suggestReplies } from './replies'
 import { summarizeConversation, transcriptText } from './summary'
-import { SETTINGS_KEY, parseSettings, type Mode, type MicSource, type Settings } from './settings'
+import {
+  SETTINGS_KEY,
+  parseSettings,
+  type Mode,
+  type MicSource,
+  type Settings,
+} from './settings'
 import type { ListenScene } from './vad'
-import { speak, stopSpeaking, testSpeak } from './tts'
+import { TTS_SAMPLES, isSpeaking, speak, speechAvailable, stopSpeaking, testSpeak } from './tts'
 import { translatePhoto } from './vision'
 import { startLiveStream, type TranslationStream } from './stream'
 import { Transcript } from './transcript'
 import {
   mountUi,
+  refreshRateNote,
   renderConversation,
   setMicLevel,
   setMicLive,
   setMode,
   setPauseButton,
   setPhotoStatus,
+  setRelayNote,
+  setRelayOptions,
+  setRelayWaiting,
   setStatus,
   setSummaryBusy,
+  setVoiceReading,
   showGroqChatModel,
   showKeyCheck,
   showPhotoError,
   showPhotoResult,
+  showRatesNote,
+  showRelayCheck,
   showReplyNote,
   showSummary,
   showSummaryError,
@@ -144,17 +173,18 @@ function latestReply(): { text: string; pron: string } | null {
   return null
 }
 
-// ── Lens auto-clear (1.3.5) ─────────────────────────────────────────────────
+// ── Lens auto-clear (1.3.5, made uniform in 1.3.6) ────────────────────────────
 // "시간이 지나도 자막이 계속 떠 있어": the last subtitle used to sit in the
 // wearer's field of view forever. After `autoClearSec` of no new text, only the
 // lens is blanked — the phone keeps the whole conversation, untouched.
 //
-// It never blanks while a sentence is still being spoken, and a photo translation
-// gets a longer grace (a menu is read, not glanced at).
-const PHOTO_LENS_GRACE_MS = 30_000
+// 1.3.6: a photo translation used to get a 30-second grace, so a "10초" setting
+// still left a menu on the lens for half a minute. The chosen time is the
+// chosen time now: speech, a photo and a summary all clear on it. The one thing
+// that still holds the lens is a sentence being spoken (its own finish re-arms
+// the clock).
 let lensTimer: ReturnType<typeof setTimeout> | null = null
 let lensCleared = false
-let photoShownAt = 0
 
 function clearLensTimer(): void {
   if (!lensTimer) return
@@ -183,11 +213,6 @@ async function autoClearLens(): Promise<void> {
   const list = transcript.view()
   // Still being spoken: the next finished line will re-arm the clock itself.
   if (list.some((u) => u.live)) {
-    noteLensText(lensBody)
-    return
-  }
-  // A photo translation is on the lens: keep it long enough to read.
-  if (photoShownAt && Date.now() - photoShownAt < Math.max(sec * 1000, PHOTO_LENS_GRACE_MS)) {
     noteLensText(lensBody)
     return
   }
@@ -237,11 +262,121 @@ function onStreamStatus(s: 'live' | 'error' | 'closed', detail?: string) {
   setStatus('idle', '멈춤')
 }
 
+// ── Voice (1.3.6: this screen, or MacroDroid through the phone) ────────
+// The Even app's WebView has no speech engine, so 1.3.5's 말하기 switches did
+// nothing there. A MacroDroid trigger URL reads the line with the phone's own
+// voice — in the earphones, phone in the pocket — and the app only hands the
+// text over. Nothing comes back from MacroDroid, so “reading” is estimated from
+// the length of the line, and 정지 posts `__STOP__` to the same address.
+const WEBHOOK_READ_MAX_MS = 90_000
+let webhookSpeaking = false
+let webhookTimer: ReturnType<typeof setTimeout> | null = null
+/** Bumped by every 정지, so a line still in flight can be cancelled on arrival. */
+let voiceEpoch = 0
+
+/** The MacroDroid trigger URL, or '' when the phone should not read for us. */
+function voiceHook(): string {
+  return normalizeWebhookUrl(settings.ttsWebhookUrl)
+}
+
+function clearWebhookTimer(): void {
+  if (webhookTimer) clearTimeout(webhookTimer)
+  webhookTimer = null
+}
+
+function markWebhookSpeaking(text: string): void {
+  clearWebhookTimer()
+  webhookSpeaking = true
+  const ms =
+    Math.min(WEBHOOK_READ_MAX_MS, Math.max(4000, text.length * 260)) / settings.ttsRate + 2000
+  webhookTimer = setTimeout(() => {
+    webhookTimer = null
+    webhookSpeaking = false
+    setVoiceReading(false)
+  }, ms)
+  ;(webhookTimer as unknown as { unref?: () => void }).unref?.()
+  setVoiceReading(true)
+}
+
+async function speakThroughWebhook(hook: string, text: string): Promise<void> {
+  const epoch = voiceEpoch
+  const result = await sendSpeechWebhook(hook, text)
+  if (!result.ok) {
+    setStatus('error', result.message ?? 'MacroDroid 웹훅을 부르지 못했습니다.')
+    return
+  }
+  // 정지 was pressed while the request was in flight: the line must not start
+  // playing after the wearer already stopped it.
+  if (epoch !== voiceEpoch) {
+    void sendStopWebhook(hook)
+    return
+  }
+  markWebhookSpeaking(text)
+}
+
+/**
+ * Reads one finished line, by whichever route this install has: a MacroDroid
+ * webhook when one is saved (the Even WebView has no voice of its own), or the
+ * phone's Web Speech voices (a browser, or an Even build that has them).
+ */
+function sayLine(text: string, lang: string, rate: number): boolean {
+  const line = text.trim()
+  if (!line) return false
+  const hook = voiceHook()
+  if (hook) {
+    void speakThroughWebhook(hook, line)
+    return true
+  }
+  const started = speak(line, lang, rate)
+  if (started) {
+    // The phone's own voice, read here: ⏹ 정지 stays usable while it plays.
+    setVoiceReading(true)
+    watchLocalVoice()
+  }
+  return started
+}
+
+/** Watches this WebView's own speech so 정지 goes off when the line ends. */
+let localVoiceWatch: ReturnType<typeof setInterval> | null = null
+
+function watchLocalVoice(): void {
+  if (localVoiceWatch) return
+  localVoiceWatch = setInterval(() => {
+    if (isSpeaking()) return
+    if (localVoiceWatch) clearInterval(localVoiceWatch)
+    localVoiceWatch = null
+    setVoiceReading(false)
+  }, 400)
+  ;(localVoiceWatch as unknown as { unref?: () => void }).unref?.()
+}
+
+/**
+ * Stops the voice.
+ *
+ * A line MacroDroid is reading lives in the phone, not here: the only way to cut
+ * it is to post `__STOP__` back to the webhook, which is what ⏹ 정지 and the
+ * glasses double tap do. With a webhook saved the signal is always sent — an
+ * extra stop is harmless, a missing one is a voice that will not shut up.
+ */
+function stopVoice(keepWebhook = false): void {
+  if (keepWebhook && webhookSpeaking) return
+  stopSpeaking()
+  if (localVoiceWatch) {
+    clearInterval(localVoiceWatch)
+    localVoiceWatch = null
+  }
+  voiceEpoch += 1
+  const wasWebhook = webhookSpeaking
+  webhookSpeaking = false
+  clearWebhookTimer()
+  setVoiceReading(false)
+  const hook = voiceHook()
+  if (hook && (wasWebhook || !speechAvailable())) void sendStopWebhook(hook)
+}
+
 // ── Results ─────────────────────────────────────────────────────────────────
 function onResult(r: GeminiResult, key: string) {
   const u = transcript.commit(key, r.language, r.original, r.translation)
-  // Real speech starts again: a photo translation no longer holds the lens.
-  photoShownAt = 0
   scheduleRender()
   if (!u) return
 
@@ -254,9 +389,9 @@ function onResult(r: GeminiResult, key: string) {
   // is read in the language of the person who needs to hear it.
   if (paused || !u.translation) return
   if (u.lang !== 'ko' && u.lang !== 'other' && settings.ttsKo) {
-    speak(u.translation, 'ko', settings.ttsRate)
+    sayLine(u.translation, 'ko', settings.ttsRate)
   } else if (u.lang === 'ko' && settings.ttsTarget) {
-    speak(u.translation, spokenTarget(), settings.ttsRate)
+    sayLine(u.translation, spokenTarget(), settings.ttsRate)
   }
 }
 
@@ -412,7 +547,7 @@ async function togglePause() {
   setPauseButton(paused ? 'paused' : 'running')
   stream.setPaused(paused)
   if (paused) {
-    stopSpeaking()
+    stopVoice()
     await stopMic()
     clearLensTimer()
     lensBody = ''
@@ -563,26 +698,288 @@ function showSummaryOnLens(): void {
   noteLensText(body)
 }
 
+// ── Photo translation (one pipeline, two doors) ─────────────────────────────
+// A photo from the phone camera, the album or the relay all end here, so a
+// relayed photo gets exactly the same vision request, lens text and card.
+async function translatePhotoNow(dataUrl: string): Promise<boolean> {
+  setPhotoStatus('번역 중…', 'busy')
+  try {
+    const r = await translatePhoto(dataUrl, settings)
+    // Korean only on the lens: a menu of eight items plus its Vietnamese
+    // original would not fit, and the Korean is what the wearer reads. The
+    // photo card under the button keeps the Vietnamese for reference.
+    transcript.add(settings.targetLang === 'auto' ? 'auto' : settings.targetLang, '', r.korean)
+    showPhotoResult(r.source, r.korean)
+    setPhotoStatus(`${r.provider === 'groq' ? 'Groq' : 'Gemini'} · 완료`, 'ok')
+    scheduleRender()
+    return true
+  } catch (e) {
+    // The photo card carries the provider's own status and message: a short
+    // pill hid the reason ("번역이 안되") and left nothing to act on.
+    const info = errorInfo(e)
+    console.error('[photo] translation failed', e)
+    setPhotoStatus('사진 번역 실패', 'error')
+    showPhotoError(info.message)
+    return false
+  }
+}
+
+// ── Relay: 📡 잠금없이 사진 받기 (1.3.6) ───────────────────────────────────────
+// The phone may be locked in a pocket, and the Even app's camera callback can be
+// dropped. MacroDroid watches a room on the relay server and uploads a photo
+// there; this side opens the room, watches it, and translates what lands.
+//
+// The one rule that made the other app work: leaving this screen (locking the
+// phone, opening the Galaxy camera) must NOT close the room — that is exactly
+// when MacroDroid needs it open. So `foregroundExit` / `visibilitychange`
+// hidden stop only what cannot survive a pause (voice, live camera, countdown),
+// and coming back polls at once instead of waiting for the next tick.
+let relayTimer: ReturnType<typeof setInterval> | null = null
+let relayDeadline = 0
+let relayPolling = false
+let relayPollStartedAt = 0
+/** Longest a poll may hang before the next check is allowed anyway. */
+const RELAY_POLL_STALE_MS = 6000
+
+function relayConfigured(): boolean {
+  return !!normalizeRelayUrl(settings.relayUrl) && isValidToken(settings.relayToken)
+}
+
+function stopRelayWait(note?: string, kind: 'ok' | 'error' = 'ok'): void {
+  const wasOpen = relayTimer !== null
+  if (relayTimer) clearInterval(relayTimer)
+  relayTimer = null
+  relayDeadline = 0
+  relayPolling = false
+  setRelayWaiting(false)
+  // Closing the room matters as much as opening it: an armed room lets
+  // MacroDroid take a photo for nobody, which would be explained later as if it
+  // were new. Fire and forget — the note below is about the phone, not this.
+  if (wasOpen) void disarmRelay(settings.relayUrl, settings.relayToken)
+  setRelayNote(note ?? '', kind)
+  if (note) setPhotoStatus(kind === 'error' ? '중계 실패' : '중계 대기 끝', kind === 'error' ? 'error' : 'idle')
+}
+
+/** What the lens says while the phone is in a pocket and the room is open. */
+async function paintRelayWait(extra?: string): Promise<void> {
+  const body = '📡 사진을 기다립니다.\n폰을 잠가도 됩니다.'
+  if (body !== lensBody) {
+    lensBody = body
+    await glasses.setBody(body)
+  }
+  void showLensStatus(`📡 사진 대기 ${extra ?? ''} · ${modeTag()}`.trim())
+}
+
+async function startRelayWait(): Promise<void> {
+  if (!relayConfigured()) {
+    setRelayNote('설정에서 중계 서버 주소와 토큰(6자 이상)을 먼저 넣어 주세요.', 'error')
+    return
+  }
+  if (relayTimer) stopRelayWait()
+  stopVoice()
+  clearLensTimer()
+  setPhotoStatus('중계 여는 중…', 'busy')
+  setRelayNote('중계 서버에 2분짜리 사진 대기를 켜는 중입니다…', 'busy')
+  const armed = await armRelay(settings.relayUrl, settings.relayToken, RELAY_ARM_SECONDS)
+  if (!armed.ok) {
+    setPhotoStatus('중계 실패', 'error')
+    setRelayNote(armed.message ?? '중계 서버에 연결하지 못했습니다.', 'error')
+    return
+  }
+  relayDeadline = Date.now() + RELAY_ARM_SECONDS * 1000
+  setRelayWaiting(true, RELAY_ARM_SECONDS * 1000)
+  setPhotoStatus('사진 기다리는 중', 'busy')
+  setRelayNote(
+    '폰을 잠그거나 카메라 앱으로 넘어가도 대기는 유지됩니다. 2분 안에 MacroDroid가 사진을 올리면 바로 번역합니다. 안경 다리를 톡 누르면 2분 더 기다립니다.',
+    'ok',
+  )
+  await paintRelayWait(remainingTag())
+  relayTimer = setInterval(() => void pollRelayOnce(), RELAY_POLL_MS)
+  void pollRelayOnce()
+}
+
+/** A temple tap while the room is open buys another two minutes. */
+async function extendRelayWait(): Promise<void> {
+  const armed = await armRelay(settings.relayUrl, settings.relayToken, RELAY_ARM_SECONDS)
+  if (!armed.ok) {
+    stopRelayWait('중계 서버에 다시 연결하지 못했습니다. 인터넷을 확인하세요.', 'error')
+    return
+  }
+  relayDeadline = Date.now() + RELAY_ARM_SECONDS * 1000
+  setRelayWaiting(true, RELAY_ARM_SECONDS * 1000)
+  setRelayNote('2분 더 기다립니다. 폰을 잠가 두어도 됩니다.', 'ok')
+  await paintRelayWait(remainingTag())
+}
+
+async function pollRelayOnce(): Promise<void> {
+  // A fetch left hanging by a suspended WebView must not block the check that
+  // runs the moment the phone comes back.
+  if (relayPolling && Date.now() - relayPollStartedAt < RELAY_POLL_STALE_MS) return
+  relayPolling = true
+  relayPollStartedAt = Date.now()
+  try {
+    const status = await pollRelay(settings.relayUrl, settings.relayToken)
+    if (!status.ok) {
+      // One lost poll is not the end: the phone may blink offline for a moment.
+      if (Date.now() >= relayDeadline) {
+        stopRelayWait('중계 서버에 연결하지 못했습니다. 인터넷과 주소를 확인하세요.', 'error')
+      }
+      return
+    }
+    if (status.hasPhoto) {
+      const photo = await fetchRelayPhoto(settings.relayUrl, settings.relayToken)
+      if (!photo.ok) {
+        // The upload may still be finishing: the window stays open.
+        setRelayWaiting(true, Math.max(0, relayDeadline - Date.now()))
+        return
+      }
+      stopRelayWait()
+      let dataUrl = photo.dataUrl ?? ''
+      if (!dataUrl && photo.blob) {
+        try {
+          dataUrl = await photoToDataUrl(photo.blob)
+        } catch {
+          dataUrl = ''
+        }
+      }
+      if (!dataUrl) {
+        setPhotoStatus('사진 열기 실패', 'error')
+        showPhotoError('중계로 사진이 왔지만 열지 못했습니다. 다시 시도해 주세요.')
+        return
+      }
+      setRelayNote('중계로 사진이 왔습니다. 번역합니다.', 'busy')
+      if (await translatePhotoNow(dataUrl)) {
+        setRelayNote('중계로 받은 사진을 번역했습니다.', 'ok')
+      }
+      return
+    }
+    if (!status.armed && Date.now() >= relayDeadline) {
+      stopRelayWait('시간 안에 사진이 오지 않았습니다. “📡 잠금없이 사진 받기”를 다시 눌러 주세요.', 'error')
+      return
+    }
+    setRelayWaiting(true, Math.max(0, relayDeadline - Date.now()))
+    await paintRelayWait(remainingTag())
+  } finally {
+    relayPolling = false
+  }
+}
+
+function remainingTag(): string {
+  const sec = Math.max(0, Math.ceil((relayDeadline - Date.now()) / 1000))
+  // The lens says roughly how long is left, not every second: one BLE write
+  // per 15 seconds is enough for a countdown in the corner of the eye.
+  const rounded = Math.ceil(sec / 15) * 15
+  const mm = Math.floor(rounded / 60)
+  const ss = String(rounded % 60).padStart(2, '0')
+  return `${mm}:${ss}`
+}
+
+// ── Leaving and returning to the screen ────────────────────────────────
+/**
+ * The phone left this screen: the wearer locked it, or double-pressed the side
+ * button to open the Galaxy camera. That is exactly the moment MacroDroid has
+ * to find the room open, so the relay wait survives this — disarming here was
+ * the bug that made every locked/camera shot answer "0".
+ *
+ * Only what cannot survive a pause is stopped: the local voice, the live
+ * camera (the WebView drops its stream anyway) and the lens countdown. The
+ * room still closes on an explicit cancel, a local photo, or when its two
+ * minutes run out.
+ */
+function onScreenHidden(): void {
+  // MacroDroid speaks through the phone itself, so a locked screen does not cut
+  // that line: `keepWebhook` leaves it reading in the wearer's ear while the
+  // WebView's own voice is stopped.
+  stopVoice(true)
+  clearLensTimer()
+}
+
+/** Back on screen: a photo may have landed while the phone was away. */
+function onScreenShown(): void {
+  if (relayTimer) void pollRelayOnce()
+  void maybeRefreshRates()
+}
+
+// ── Live exchange rates (1.3.6) ─────────────────────────────────────────────
+// One request at startup, a silent one every half hour (and when the app comes
+// back after a while), and a manual one from the 대화 card. All of them share
+// one function, and a failure keeps the last rates and says why.
+const RATES_REFRESH_MS = 30 * 60_000
+const RATES_STALE_MS = 15 * 60_000
+let ratesFetchedAt = 0
+let ratesBusy = false
+
+async function loadRates(manual: boolean): Promise<void> {
+  if (ratesBusy) return
+  ratesBusy = true
+  if (manual) showRatesNote('환율 받는 중…', 'ok')
+  try {
+    const r = await fetchLiveRates()
+    if (r.ok) {
+      ratesFetchedAt = Date.now()
+      refreshRateNote()
+      // The bubbles and the photo card are drawn with the rates of the moment:
+      // redrawing them is what makes the new rate visible.
+      scheduleRender()
+      if (manual) showRatesNote(r.message, 'ok')
+    } else if (manual) {
+      showRatesNote(r.message, 'error')
+    }
+  } finally {
+    ratesBusy = false
+  }
+}
+
+/** A silent refresh when the app comes back and the rates are old. */
+async function maybeRefreshRates(): Promise<void> {
+  if (Date.now() - ratesFetchedAt < RATES_STALE_MS) return
+  await loadRates(false)
+}
+
 // ── Wiring ──────────────────────────────────────────────────────────────────
 glasses.onInput((input) => {
-  if (input === 'tap') void togglePause()
-  else if (input === 'doubleTap') void shutdown()
+  if (input === 'tap') {
+    // While the room is open the temple buys more time instead of pausing: the
+    // phone is in the pocket and this is the only control left.
+    if (relayTimer) void extendRelayWait()
+    else void togglePause()
+  } else if (input === 'doubleTap') {
+    // 1.3.6: two taps are 정지 (the narration is in the earphones and the phone
+    // is out of reach), locally or by posting `__STOP__` to MacroDroid. It used
+    // to close the app, which a mistimed double tap on a moving street did
+    // easily. A single tap still pauses or extends the relay.
+    stopVoice()
+  } else if (input === 'foregroundExit') {
+    onScreenHidden()
+  } else if (input === 'foregroundEnter') {
+    onScreenShown()
+  }
 })
 
-async function shutdown() {
-  stopSpeaking()
-  clearLensTimer()
-  stream?.close()
-  stream = null
-  await stopMic()
-  await glasses.exit()
+// The Even app reports foreground changes on the glasses bridge; a browser
+// preview (and some Android WebViews) only fire visibilitychange. Either route
+// ends in the same two handlers.
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') onScreenHidden()
+    else onScreenShown()
+  })
 }
 
 mountUi(settings, glasses.isReal, {
   onSave: async (next) => {
+    // A changed relay address or token invalidates an open room: close it with
+    // the old values, then let the wearer press 📡 again.
+    if (
+      relayTimer &&
+      (next.relayUrl !== settings.relayUrl || next.relayToken !== settings.relayToken)
+    ) {
+      stopRelayWait('설정이 바뀌어 중계 대기를 그쳤습니다.')
+    }
     settings = next
     persist(settings)
     setMode(settings.mode)
+    setRelayOptions(settings)
     await stopMic()
     lensBody = ''
     await renderNow()
@@ -609,35 +1006,66 @@ mountUi(settings, glasses.isReal, {
     const relearn = next.ttsTarget !== settings.ttsTarget
     settings = next
     persist(settings)
+    // The voice card's ⏹ 정지 and the webhook note follow the saved settings at
+    // once — 1.3.5 needed an app restart for the Even WebView to gain a voice.
+    setRelayOptions(settings)
     if (relearn) void start()
     else if (stream && !paused) showLive()
   },
   onTtsTest: (lang) => {
+    const hook = voiceHook()
+    if (hook) {
+      // This screen may have no speech engine at all; the phone reads the test.
+      void speakThroughWebhook(hook, TTS_SAMPLES[lang] ?? '')
+      showTtsTest('MacroDroid 웹훅으로 소리 테스트를 보냈습니다. 2~3초 뒤 이어폰에서 들리는지 확인하세요.', 'ok')
+      return
+    }
     const r = testSpeak(lang, settings.ttsRate)
     showTtsTest(r.message, r.ok ? 'ok' : 'error')
+    if (r.ok) {
+      setVoiceReading(true)
+      watchLocalVoice()
+    }
+  },
+  onStopVoice: () => stopVoice(),
+  onRatesRefresh: () => void loadRates(true),
+  onRelay: (on) => {
+    if (on) void startRelayWait()
+    else {
+      stopRelayWait('중계 대기를 그쳤습니다. 폰 카메라로 찍어도 됩니다.')
+      void renderNow()
+    }
+  },
+  onRelayCheck: (url, token) => {
+    if (!normalizeRelayUrl(url)) {
+      showRelayCheck('중계 서버 주소를 확인해 주세요. 예: https://txdenton.vercel.app', 'error')
+      return
+    }
+    showRelayCheck('확인 중…', 'busy')
+    checkRelay(url)
+      .then((r) => {
+        const message = r.message ?? (r.ok ? '연결됨' : '연결하지 못했습니다.')
+        if (!r.ok) {
+          showRelayCheck(message, 'error')
+          return
+        }
+        // The address can answer before a room name exists: say which half is
+        // still missing instead of failing the whole check.
+        if (!isValidToken(token)) {
+          showRelayCheck(`${message} · 토큰(6자 이상)을 넣어야 사진을 받을 수 있습니다.`, 'error')
+          return
+        }
+        showRelayCheck(message, 'ok')
+      })
+      .catch((e: unknown) =>
+        showRelayCheck(e instanceof Error ? e.message : '중계 서버를 확인하지 못했습니다.', 'error'),
+      )
   },
   onPhoto: (dataUrl) => {
-    setPhotoStatus('번역 중…', 'busy')
-    translatePhoto(dataUrl, settings)
-      .then((r) => {
-        // Korean only on the lens: a menu of eight items plus its Vietnamese
-        // original would not fit, and the Korean is what the wearer reads. The
-        // photo card under the button keeps the Vietnamese for reference.
-        transcript.add(settings.targetLang === 'auto' ? 'auto' : settings.targetLang, '', r.korean)
-        showPhotoResult(r.source, r.korean)
-        // A menu is read, not glanced at: the auto-clear gets its longer grace.
-        photoShownAt = Date.now()
-        setPhotoStatus(`${r.provider === 'groq' ? 'Groq' : 'Gemini'} · 완료`, 'ok')
-        scheduleRender()
-      })
-      .catch((e: unknown) => {
-        // The photo card carries the provider's own status and message: a short
-        // pill hid the reason ("번역이 안되") and left nothing to act on.
-        const info = errorInfo(e)
-        console.error('[photo] translation failed', e)
-        setPhotoStatus('사진 번역 실패', 'error')
-        showPhotoError(info.message)
-      })
+    // A photo taken here means the room is no longer needed: MacroDroid would
+    // otherwise upload one for nobody.
+    if (relayTimer) stopRelayWait()
+    void translatePhotoNow(dataUrl)
   },
   onTogglePause: () => void togglePause(),
   onClear: () => {
@@ -658,7 +1086,7 @@ mountUi(settings, glasses.isReal, {
   onSummaryLens: () => showSummaryOnLens(),
   onSpeak: () => {
     const text = transcript.lastKorean()?.translation ?? ''
-    if (!speak(text, spokenTarget(), settings.ttsRate)) setStatus('error', '음성 읽기를 쓸 수 없습니다.')
+    if (!sayLine(text, spokenTarget(), settings.ttsRate)) setStatus('error', '음성 읽기를 쓸 수 없습니다.')
   },
   onCheckKey: (key, engine, model) => {
     if (!key) {
@@ -696,3 +1124,7 @@ const created = await glasses.createPage('준비 중…', DEFAULT_BODY)
 if (!created) setStatus('error', '안경 화면을 만들지 못했습니다. 안경 연결을 확인하세요.')
 await renderNow()
 await start()
+
+// 1.3.6: today's exchange rates, then a silent refresh every half hour.
+void loadRates(false)
+setInterval(() => void loadRates(false), RATES_REFRESH_MS)

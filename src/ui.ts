@@ -6,6 +6,7 @@
 // “상대 말 → 한국어”, “내 말 → 독일어”, “독일어 소리 테스트”.
 
 import type { Engine, MicSource, Mode, Settings } from './settings'
+import { hasRelay, hasSpeechWebhook } from './settings'
 import type { LensDensity, LensOrder } from './lens'
 import type { ListenScene } from './vad'
 import type { Utterance } from './transcript'
@@ -14,6 +15,7 @@ import { photoToDataUrl } from './photo'
 import type { ReplySuggestion } from './replies'
 import { cameraErrorKind, cameraHelpText, capturePhoto, openCamera, stopCamera, CameraError } from './camera'
 import { annotateKrw, rateNote } from './currency'
+import { generateToken } from './relay'
 import { copyText } from './clipboard'
 import { transcriptText } from './summary'
 import {
@@ -52,7 +54,18 @@ export interface UiHandlers {
   onSummary: () => void
   /** Puts the last summary back on the lens. */
   onSummaryLens: () => void
+  /** 📡 잠금없이 사진 받기: true opens the 2-minute relay window, false closes it. */
+  onRelay: (on: boolean) => void
+  /** 중계 서버 확인: health of the address and token the wearer typed. */
+  onRelayCheck: (url: string, token: string) => void
+  /** ⏹ 정지: cuts the line being read (locally, or through the MacroDroid webhook). */
+  onStopVoice: () => void
+  /** 🔄 환율 새로고침: asks for today's rates now and reports the result. */
+  onRatesRefresh: () => void
 }
+
+/** The 📡 button's resting label (the running label carries a countdown). */
+export const RELAY_BUTTON_TEXT = '📡 잠금없이 사진 받기 (2분 대기)'
 
 /** What each direction does, named with the language the wearer picked. */
 function modeDesc(mode: Mode, target: string): string {
@@ -117,6 +130,7 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   showEngineFields(settings.engine)
   setTarget(settings.targetLang)
   setDisplayOptions(settings)
+  setRelayOptions(settings)
 
   $('#pause-btn').addEventListener('click', () => handlers.onTogglePause())
   $('#clear-btn').addEventListener('click', () => handlers.onClear())
@@ -163,6 +177,28 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   $('#camera-close').addEventListener('click', () => closeLiveCamera())
   wirePhotoInput('#camera-device', '#photo-input')
   wirePhotoInput('#album-btn', '#album-input')
+
+  // 1.3.6: 📡 the relay window — the phone may be locked while MacroDroid takes
+  // the photo, so this button only opens and closes the room.
+  $('#relay-btn').addEventListener('click', () => {
+    const btn = $<HTMLButtonElement>('#relay-btn')
+    handlers.onRelay(btn.dataset.on !== 'true')
+  })
+  $('#rates-refresh-btn').addEventListener('click', () => handlers.onRatesRefresh())
+  $('#tts-stop-btn').addEventListener('click', () => handlers.onStopVoice())
+  $('#relay-token-gen').addEventListener('click', () => {
+    const token = generateToken()
+    $<HTMLInputElement>('#set-relay-token').value = token
+    current = { ...current, relayToken: token }
+    handlers.onSave(current)
+    showRelayCheck('토큰을 만들었습니다. MacroDroid에도 같은 값을 넣으세요.', 'ok')
+  })
+  $('#relay-check-btn').addEventListener('click', () =>
+    handlers.onRelayCheck(
+      $<HTMLInputElement>('#set-relay-url').value.trim(),
+      $<HTMLInputElement>('#set-relay-token').value.trim(),
+    ),
+  )
 
   document.querySelectorAll<HTMLButtonElement>('.key-toggle').forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -213,10 +249,17 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
       sensitivity: $<HTMLSelectElement>('#set-sensitivity').value as Settings['sensitivity'],
       livePreview: $<HTMLInputElement>('#set-live').checked,
       showMineOnLens: $<HTMLInputElement>('#set-mine').checked,
+      relayUrl: $<HTMLInputElement>('#set-relay-url').value.trim(),
+      relayToken: $<HTMLInputElement>('#set-relay-token').value.trim(),
+      ttsWebhookUrl: $<HTMLInputElement>('#set-tts-webhook').value.trim(),
     }
     current = next
     setMicSource(next.micSource)
     handlers.onSave(next)
+    // The relay button and the voice controls follow the form as soon as it is
+    // saved: 1.3.6 made the wearer restart the app to see them, which was the
+    // complaint this version answers.
+    setRelayOptions(next)
     flash('#save-note', '저장했습니다. 다시 연결합니다.')
   })
 
@@ -668,8 +711,102 @@ function fillSettings(s: Settings, isReal: boolean) {
   $<HTMLSelectElement>('#set-target').value = s.targetLang
   setScene(s.listenScene)
   $<HTMLInputElement>('#set-live').checked = s.livePreview
+  $<HTMLInputElement>('#set-relay-url').value = s.relayUrl
+  $<HTMLInputElement>('#set-relay-token').value = s.relayToken
+  $<HTMLInputElement>('#set-tts-webhook').value = s.ttsWebhookUrl
   setTtsOptions(s)
   setLensOptions(s)
+}
+
+/**
+ * 1.3.6: the relay button exists only once an address and a token are saved, and
+ * the voice card says whether a line will be read by this screen or by
+ * MacroDroid through the phone.
+ */
+export function setRelayOptions(s: Settings): void {
+  const relay = hasRelay(s)
+  const btn = $('#relay-btn') as HTMLButtonElement | null
+  if (btn) {
+    btn.hidden = !relay
+    if (!relay) setRelayWaiting(false)
+  }
+  const note = $('#tts-webhook-note')
+  if (note) {
+    note.textContent = hasSpeechWebhook(s)
+      ? 'MacroDroid 웹훅이 설정되어 있습니다. 이 화면 대신 폰의 음성으로 읽어 이어폰으로 들려주고, ⏹ 정지·안경 두 번 탭은 같은 주소로 멈춤 신호를 보냅니다.'
+      : ''
+    note.hidden = !hasSpeechWebhook(s)
+  }
+  // Saving a webhook makes ⏹ 정지 usable at once: MacroDroid may already be
+  // reading a line, and it never reports that it finished.
+  syncVoiceButtons()
+}
+
+/** The 📡 button while the relay window is open, with its countdown. */
+export function setRelayWaiting(on: boolean, remainingMs = 0): void {
+  const btn = document.getElementById('relay-btn') as HTMLButtonElement | null
+  const note = document.getElementById('relay-note') as HTMLElement | null
+  if (!btn) return
+  btn.dataset.on = String(on)
+  if (!on) {
+    btn.textContent = RELAY_BUTTON_TEXT
+    if (note?.dataset.owner === 'relay') {
+      note.textContent = ''
+      note.hidden = true
+      note.dataset.owner = ''
+    }
+    return
+  }
+  const total = Math.max(0, Math.ceil(remainingMs / 1000))
+  const mm = Math.floor(total / 60)
+  const ss = String(total % 60).padStart(2, '0')
+  btn.textContent = `⏹ 중계 대기 중 ${mm}:${ss} · 누르면 취소`
+}
+
+/** A line about the relay wait, under the button (progress, failure, arrival). */
+export function setRelayNote(text: string, kind: 'ok' | 'error' | 'busy' = 'ok'): void {
+  const note = document.getElementById('relay-note') as HTMLElement | null
+  if (!note) return
+  note.textContent = text
+  note.dataset.kind = kind === 'ok' ? 'ok' : kind === 'error' ? 'error' : ''
+  note.hidden = !text
+  note.dataset.owner = text ? 'relay' : ''
+}
+
+/** The result of “중계 서버 확인”. */
+export function showRelayCheck(text: string, kind: 'ok' | 'error' | 'busy'): void {
+  const el = $('#relay-check-note')
+  el.textContent = text
+  el.dataset.kind = kind === 'ok' ? 'ok' : kind === 'error' ? 'error' : ''
+}
+
+/** ⏹ 정지 is usable while a line is being read (here or by MacroDroid). */
+export function setVoiceReading(on: boolean): void {
+  voiceReading = on
+  syncVoiceButtons()
+}
+
+/** True while this screen (or MacroDroid on its behalf) reads a line. */
+let voiceReading = false
+
+function syncVoiceButtons(): void {
+  const stop = document.getElementById('tts-stop-btn') as HTMLButtonElement | null
+  if (stop) stop.disabled = !(voiceReading || hasSpeechWebhook(current))
+}
+
+/** The 🔄 환율 새로고침 result, next to the button. */
+export function showRatesNote(text: string, kind: 'ok' | 'error' = 'ok'): void {
+  const el = document.getElementById('rates-note') as HTMLElement | null
+  if (!el) return
+  el.textContent = text
+  el.dataset.kind = kind
+}
+
+/** Re-draws the “현지 화폐 → 원화” note after a live rate arrived. */
+export function refreshRateNote(): void {
+  const el = document.getElementById('krw-note')
+  if (!el) return
+  el.textContent = current?.showKrw === false ? '가격 옆에 원화를 붙이지 않습니다.' : rateNote()
 }
 
 function flash(sel: string, text: string) {

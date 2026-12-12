@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS, parseSettings } from '../src/settings'
+import { DEFAULT_SETTINGS, hasRelay, hasSpeechWebhook, parseSettings } from '../src/settings'
 import { resample, floatToPcm16, toPcmBytes } from '../src/glasses'
 import { Transcript } from '../src/transcript'
 
@@ -264,5 +264,48 @@ describe('Transcript', () => {
     t.add('vi', 'Xin chào', '안녕하세요')
     t.dropLive()
     expect(t.view()).toHaveLength(1)
+  })
+})
+
+describe('relay and webhook settings (1.3.6)', () => {
+  it('starts with both routes off', () => {
+    expect(DEFAULT_SETTINGS.relayUrl).toBe('')
+    expect(DEFAULT_SETTINGS.relayToken).toBe('')
+    expect(DEFAULT_SETTINGS.ttsWebhookUrl).toBe('')
+    expect(hasRelay(DEFAULT_SETTINGS)).toBe(false)
+    expect(hasSpeechWebhook(DEFAULT_SETTINGS)).toBe(false)
+  })
+
+  it('reduces a pasted relay address to its base and trims the token', () => {
+    const s = parseSettings(
+      JSON.stringify({
+        relayUrl: '  https://txdenton.vercel.app/api/relay?action=arm  ',
+        relayToken: '  abcdef123456  ',
+      }),
+    )
+    expect(s.relayUrl).toBe('https://txdenton.vercel.app')
+    expect(s.relayToken).toBe('abcdef123456')
+    expect(hasRelay(s)).toBe(true)
+  })
+
+  it('keeps a bad address out rather than saving something broken', () => {
+    expect(parseSettings(JSON.stringify({ relayUrl: 'javascript:alert(1)' })).relayUrl).toBe('')
+    expect(parseSettings(JSON.stringify({ relayUrl: 7 })).relayUrl).toBe('')
+  })
+
+  it('needs both halves for the relay button: an address and a 6+ character token', () => {
+    expect(hasRelay(parseSettings(JSON.stringify({ relayUrl: 'https://txdenton.vercel.app' })))).toBe(false)
+    expect(
+      hasRelay(parseSettings(JSON.stringify({ relayUrl: 'https://txdenton.vercel.app', relayToken: '12345' }))),
+    ).toBe(false)
+    expect(
+      hasRelay(parseSettings(JSON.stringify({ relayUrl: 'https://txdenton.vercel.app', relayToken: '123456' }))),
+    ).toBe(true)
+  })
+
+  it('keeps a MacroDroid trigger address with its path and query', () => {
+    const s = parseSettings(JSON.stringify({ ttsWebhookUrl: ' trigger.macrodroid.com/a/b?x=1 ' }))
+    expect(s.ttsWebhookUrl).toBe('https://trigger.macrodroid.com/a/b?x=1')
+    expect(hasSpeechWebhook(s)).toBe(true)
   })
 })
