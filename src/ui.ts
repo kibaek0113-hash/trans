@@ -235,6 +235,14 @@ export function showKeyCheck(text: string, kind: 'ok' | 'error' | 'busy', engine
   el.dataset.kind = kind
 }
 
+/** Shows a translation model the key turned out to support, and keeps it. */
+export function showGroqChatModel(model: string): void {
+  if (!model) return
+  current = { ...current, groqChatModel: model }
+  $('#set-groq-chat').setAttribute('value', model)
+  $<HTMLInputElement>('#set-groq-chat').value = model
+}
+
 export function setStatus(kind: StatusKind, text: string): void {
   const chip = $('#status')
   chip.dataset.kind = kind

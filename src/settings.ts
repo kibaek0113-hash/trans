@@ -35,6 +35,9 @@ export interface Settings {
 
 export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
 
+/** Default translation model of older builds; blocked on some Groq projects. */
+const LEGACY_GROQ_CHAT_MODEL = 'llama-3.3-70b-versatile'
+
 export const DEFAULT_SETTINGS: Settings = {
   engine: 'groq',
   groqKey: '',
@@ -72,6 +75,9 @@ export function parseSettings(raw: string | null | undefined): Settings {
     s.geminiKey = typeof s.geminiKey === 'string' ? s.geminiKey.trim() : ''
     if (typeof s.groqSttModel !== 'string' || !s.groqSttModel.trim()) s.groqSttModel = GROQ_STT_MODEL
     if (typeof s.groqChatModel !== 'string' || !s.groqChatModel.trim()) s.groqChatModel = GROQ_CHAT_MODEL
+    // The old build hard-coded this model and some Groq projects block it, so a
+    // saved value still equal to it is the old default, not a choice: move on.
+    if (s.groqChatModel === LEGACY_GROQ_CHAT_MODEL) s.groqChatModel = GROQ_CHAT_MODEL
     if (typeof s.geminiModel !== 'string' || !s.geminiModel.trim()) s.geminiModel = GEMINI_DEFAULT_MODEL
     // A Groq engine with an empty Groq key but a saved Gemini key would look
     // broken; fall back to the key the user actually has.

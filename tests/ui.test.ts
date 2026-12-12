@@ -16,6 +16,7 @@ import {
   setMode,
   setPauseButton,
   setStatus,
+  showGroqChatModel,
   showKeyCheck,
 } from '../src/ui'
 
@@ -114,6 +115,15 @@ describe('phone screen', () => {
     expect(saved.showMineOnLens).toBe(true)
     expect(saved.autoSpeak).toBe(false)
     expect(document.querySelector('#save-note')?.textContent).toContain('저장했습니다')
+  })
+
+  it('shows a translation model the key turned out to support', () => {
+    const { handlers } = mount({ groqChatModel: 'llama-3.3-70b-versatile' })
+    showGroqChatModel('llama-3.1-8b-instant')
+    expect(document.querySelector<HTMLInputElement>('#set-groq-chat')!.value).toBe('llama-3.1-8b-instant')
+    // Saving afterwards keeps the found model instead of the blocked one.
+    document.querySelector<HTMLFormElement>('#settings-form')!.dispatchEvent(new Event('submit'))
+    expect((handlers.onSave.mock.calls[0][0] as Settings).groqChatModel).toBe('llama-3.1-8b-instant')
   })
 
   it('shows the key field of the engine that is selected', () => {

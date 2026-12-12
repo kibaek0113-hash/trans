@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import {
   buildChatRequest,
   buildTranscriptionForm,
+  cachedChatModel,
   CHAT_SYSTEM,
   checkApiKey,
   classify,
@@ -9,10 +10,15 @@ import {
   GROQ_FAST_CHAT_MODEL,
   GROQ_STT_MODEL,
   GroqError,
+  isModelMissing,
   isNoise,
   isRepetitive,
   parseChat,
   parseTranscription,
+  rankChatModels,
+  rankSttModels,
+  resetModelCache,
+  suggestedChatModel,
   translateUtterance,
   translateText,
   transcribeAudio,
@@ -25,6 +31,15 @@ const chat = (translation: string) =>
   new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ translation }) } }] }), {
     status: 200,
   })
+const models = (ids: string[]) => new Response(JSON.stringify({ data: ids.map((id) => ({ id })) }), { status: 200 })
+const blocked = (model: string) =>
+  new Response(
+    JSON.stringify({ error: { message: `The model '${model}' does not exist or you do not have access to it.` } }),
+    { status: 400 },
+  )
+
+// Each test starts with an empty model cache, like a freshly opened app.
+beforeEach(() => resetModelCache())
 
 describe('classify', () => {
   it('accepts Vietnamese with or without diacritics', () => {
@@ -171,7 +186,7 @@ describe('translateUtterance', () => {
     expect(chatCalls).toBe(1)
   })
 
-  it('uses the fast model for snapshots and the accurate one for the sentence', async () => {
+  it('uses the fast model for snapshots and the configured one for the sentence', async () => {
     const models: string[] = []
     const fetchFn = (async (url: string, init: RequestInit) => {
       if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
@@ -179,8 +194,8 @@ describe('translateUtterance', () => {
       return chat('얼마예요?')
     }) as unknown as typeof fetch
     await translateUtterance(pcm, 'k', { partial: true }, fetchFn)
-    await translateUtterance(pcm, 'k', {}, fetchFn)
-    expect(models).toEqual([GROQ_FAST_CHAT_MODEL, GROQ_CHAT_MODEL])
+    await translateUtterance(pcm, 'k', { chatModel: 'llama-3.3-70b-versatile' }, fetchFn)
+    expect(models).toEqual([GROQ_FAST_CHAT_MODEL, 'llama-3.3-70b-versatile'])
   })
 
   it('turns HTTP failures into Korean messages and marks a bad key fatal', async () => {
@@ -226,6 +241,142 @@ describe('checkApiKey', () => {
     const err = await checkApiKey('bad', fetchFn).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(GroqError)
     expect((err as GroqError).message).toContain('Groq API 키')
+  })
+
+  it('names the translation model the key can use and remembers it', async () => {
+    const chatModels: string[] = []
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/models')) {
+        return models(['whisper-large-v3-turbo', 'openai/gpt-oss-20b', 'meta-llama/llama-4-scout-17b-16e-instruct'])
+      }
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Xin chào', language: 'vi' })
+      const model = (JSON.parse(String(init.body)) as { model: string }).model
+      chatModels.push(model)
+      return chat('안녕하세요')
+    }) as unknown as typeof fetch
+
+    const msg = await checkApiKey('gsk_pick', fetchFn)
+    expect(msg).toContain('meta-llama/llama-4-scout-17b-16e-instruct')
+    expect(suggestedChatModel('gsk_pick')).toBe('meta-llama/llama-4-scout-17b-16e-instruct')
+
+    // The very first utterance then translates without trying a blocked name.
+    const r = await translateUtterance(new Int16Array(800).fill(500), 'gsk_pick', {}, fetchFn)
+    expect(r.translation).toBe('안녕하세요')
+    expect(chatModels).toEqual(['meta-llama/llama-4-scout-17b-16e-instruct'])
+  })
+
+  it('says so when the key sees no usable model', async () => {
+    const fetchFn = (async () => models([])) as unknown as typeof fetch
+    expect(await checkApiKey('gsk_empty', fetchFn)).toContain('쓸 수 있는 모델이 없습니다')
+  })
+})
+
+describe('model discovery', () => {
+  it('ranks chat models and drops speech, guard and embedding models', () => {
+    expect(
+      rankChatModels([
+        'whisper-large-v3-turbo',
+        'llama-3.3-70b-versatile',
+        'llama-3.1-8b-instant',
+        'tts-1',
+        'meta-llama/llama-guard-4-12b',
+        'openai/gpt-oss-20b',
+      ]),
+    ).toEqual(['llama-3.1-8b-instant', 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'])
+    expect(rankChatModels(['openai/gpt-oss-120b'])).toEqual(['openai/gpt-oss-120b'])
+    expect(rankChatModels([])).toEqual([])
+  })
+
+  it('ranks speech models and never picks the English-only distil one', () => {
+    expect(
+      rankSttModels(['whisper-large-v3', 'distil-whisper-large-v3-en', 'whisper-large-v3-turbo']),
+    ).toEqual(['whisper-large-v3-turbo', 'whisper-large-v3'])
+  })
+
+  it('recognises the ways Groq says a model is not available', () => {
+    expect(
+      isModelMissing(400, "The model 'llama-3.3-70b-versatile' does not exist or you do not have access to it."),
+    ).toBe(true)
+    expect(isModelMissing(404, 'Not Found')).toBe(true)
+    expect(isModelMissing(403, 'model_permission_blocked')).toBe(true)
+    expect(isModelMissing(403, 'Invalid API Key')).toBe(false)
+    expect(isModelMissing(429, 'Rate limit reached')).toBe(false)
+  })
+
+  it('swaps a blocked model for one the key offers, then remembers it', async () => {
+    const chatModels: string[] = []
+    let listCalls = 0
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/models')) {
+        listCalls++
+        return models(['whisper-large-v3-turbo', 'llama-3.1-8b-instant', 'openai/gpt-oss-20b'])
+      }
+      const model = (JSON.parse(String(init.body)) as { model: string }).model
+      chatModels.push(model)
+      if (model === 'llama-3.3-70b-versatile') return blocked(model)
+      return chat('이거 얼마예요?')
+    }) as unknown as typeof fetch
+
+    expect(await translateText('Bao nhiêu tiền?', 'vi', 'gsk_swap', 'llama-3.3-70b-versatile', false, fetchFn)).toBe(
+      '이거 얼마예요?',
+    )
+    expect(chatModels).toEqual(['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'])
+    expect(cachedChatModel('gsk_swap', 'llama-3.3-70b-versatile')).toBe('llama-3.1-8b-instant')
+
+    // The dead name is not tried again: the next sentence goes straight to 8b.
+    await translateText('Bao nhiêu tiền?', 'vi', 'gsk_swap', 'llama-3.3-70b-versatile', false, fetchFn)
+    expect(chatModels).toEqual(['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'llama-3.1-8b-instant'])
+    expect(listCalls).toBe(1)
+  })
+
+  it('falls back during a whole utterance, so the lens still gets Korean', async () => {
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Cái này bao nhiêu tiền?', language: 'vi' })
+      if (url.endsWith('/models')) return models(['whisper-large-v3-turbo', 'openai/gpt-oss-20b'])
+      const model = (JSON.parse(String(init.body)) as { model: string }).model
+      return model === GROQ_CHAT_MODEL ? blocked(model) : chat('이거 얼마예요?')
+    }) as unknown as typeof fetch
+
+    const r = await translateUtterance(new Int16Array(800).fill(500), 'gsk_dl', {}, fetchFn)
+    expect(r).toEqual({ language: 'vi', original: 'Cái này bao nhiêu tiền?', translation: '이거 얼마예요?' })
+  })
+
+  it('says so clearly, without pretending the key is bad, when no chat model works', async () => {
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/models')) return models(['whisper-large-v3-turbo'])
+      return blocked((JSON.parse(String(init.body)) as { model: string }).model)
+    }) as unknown as typeof fetch
+
+    const err = await translateText('xin chào', 'vi', 'gsk_none', GROQ_CHAT_MODEL, false, fetchFn).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(GroqError)
+    expect((err as GroqError).message).toContain('번역 모델이 없습니다')
+    expect((err as GroqError).fatal).toBe(true)
+  })
+
+  it('treats a forbidden model as a model problem, not a bad key', async () => {
+    const err = new GroqError('x', false, true)
+    expect(err.modelMissing).toBe(true)
+    // A 403 model_permission_blocked used to look like an invalid key.
+    const said = await translateText('xin chào', 'vi', 'k', GROQ_CHAT_MODEL, false, (async () =>
+      new Response(JSON.stringify({ error: { message: 'model_permission_blocked' } }), {
+        status: 403,
+      })) as unknown as typeof fetch).catch((e: unknown) => e)
+    expect(said).toMatchObject({ modelMissing: true, fatal: false })
+  })
+
+  it('swaps a missing speech model too', async () => {
+    const sttModels: string[] = []
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/models')) return models(['whisper-large-v3', 'llama-3.1-8b-instant'])
+      const form = init.body as FormData
+      sttModels.push(String(form.get('model')))
+      if (form.get('model') === 'whisper-large-v3-turbo') return blocked('whisper-large-v3-turbo')
+      return stt({ text: 'Xin chào', language: 'vi' })
+    }) as unknown as typeof fetch
+
+    const t = await transcribeAudio(new Int16Array(800), 'gsk_stt', GROQ_STT_MODEL, fetchFn)
+    expect(t.text).toBe('Xin chào')
+    expect(sttModels).toEqual(['whisper-large-v3-turbo', 'whisper-large-v3'])
   })
 })
 

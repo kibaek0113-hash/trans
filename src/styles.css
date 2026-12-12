@@ -87,6 +87,16 @@ button.link {
   margin-bottom: 12px;
 }
 
+.top > div {
+  min-width: 0;
+}
+
+#pause-btn {
+  /* 일시정지 / 다시 시작 must stay on one line in a narrow header. */
+  white-space: nowrap;
+  flex: none;
+}
+
 #status {
   font-size: 13px;
   color: var(--muted);

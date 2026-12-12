@@ -49,6 +49,19 @@ describe('parseSettings', () => {
     expect(s.mode).toBe('both')
   })
 
+  it('moves settings off the old hard-coded translation model', () => {
+    // Older builds hard-coded llama-3.3-70b-versatile; some Groq projects block
+    // it, so a saved value that still equals it is the old default, not a choice.
+    expect(parseSettings(JSON.stringify({ groqChatModel: 'llama-3.3-70b-versatile' })).groqChatModel).toBe(
+      DEFAULT_SETTINGS.groqChatModel,
+    )
+    expect(DEFAULT_SETTINGS.groqChatModel).toBe('llama-3.1-8b-instant')
+    // A model the user typed themselves is left alone.
+    expect(parseSettings(JSON.stringify({ groqChatModel: 'openai/gpt-oss-20b' })).groqChatModel).toBe(
+      'openai/gpt-oss-20b',
+    )
+  })
+
   it('does not leave Groq selected with no key when a Gemini key exists', () => {
     const s = parseSettings(JSON.stringify({ engine: 'groq', groqKey: '', geminiKey: 'AIza_1' }))
     expect(s.engine).toBe('gemini')

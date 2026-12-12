@@ -12,17 +12,96 @@ import { toWav } from './gemini'
 
 export const GROQ_BASE = 'https://api.groq.com/openai/v1'
 export const GROQ_STT_MODEL = 'whisper-large-v3-turbo'
-export const GROQ_CHAT_MODEL = 'llama-3.3-70b-versatile'
+/** Default translation model: exposed on almost every Groq project, free tier included. */
+export const GROQ_CHAT_MODEL = 'llama-3.1-8b-instant'
 /** Fastest model, used for the in-progress snapshots of simultaneous mode. */
 export const GROQ_FAST_CHAT_MODEL = 'llama-3.1-8b-instant'
+
+/**
+ * Wish list for chat models, best first. Groq free projects do not all expose
+ * the same set — `llama-3.3-70b-versatile` is disabled on some accounts — so
+ * nothing here is required: whatever the key can actually see is ranked by this
+ * list and the rest of its chat models come after.
+ */
+const PREFERRED_CHAT_MODELS = [
+  'llama-3.1-8b-instant',
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'qwen/qwen3-32b',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'gemma2-9b-it',
+]
+const PREFERRED_STT_MODELS = ['whisper-large-v3-turbo', 'whisper-large-v3']
+
+/** Speech, guard and embedding models cannot answer chat/completions. */
+const NON_CHAT_MODEL = /(whisper|tts|guard|safeguard|embed|moderation|playai|orpheus|distil)/i
+const SPEECH_MODEL = /whisper/i
+/** An English-only distil model would mishear Vietnamese, so never pick it. */
+const ENGLISH_ONLY_SPEECH = /distil/i
 
 export class GroqError extends Error {
   constructor(
     message: string,
     readonly fatal: boolean,
+    /** This account cannot use the model that was asked for; another may work. */
+    readonly modelMissing = false,
   ) {
     super(message)
   }
+}
+
+// Which model actually answers, per key and per requested name, so a name this
+// account cannot use is tried once and never again in this session. The key
+// itself is not kept in the table, only a hash of it.
+const resolvedModels = new Map<string, string>()
+/** Best chat model the key has been seen to offer, for the settings screen. */
+const suggestedModels = new Map<string, string>()
+
+function keyId(apiKey: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < apiKey.length; i++) {
+    h ^= apiKey.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h.toString(36)
+}
+
+/** Forgets what earlier keys could use (tests and a key change). */
+export function resetModelCache(): void {
+  resolvedModels.clear()
+  suggestedModels.clear()
+}
+
+export function cachedChatModel(apiKey: string, requested = GROQ_CHAT_MODEL): string | undefined {
+  return resolvedModels.get(`${keyId(apiKey)}|chat|${requested}`)
+}
+
+/** The best chat model this key was last seen to offer, if it was looked up. */
+export function suggestedChatModel(apiKey: string): string | undefined {
+  return suggestedModels.get(keyId(apiKey)) || undefined
+}
+
+function rememberModel(apiKey: string, kind: 'chat' | 'stt', requested: string, working: string): void {
+  if (working) resolvedModels.set(`${keyId(apiKey)}|${kind}|${requested}`, working)
+  if (kind === 'chat' && working) suggestedModels.set(keyId(apiKey), working)
+}
+
+/** Chat models in the order this app would like to use them. */
+export function rankChatModels(ids: string[]): string[] {
+  const usable = ids.filter((id) => !!id && !NON_CHAT_MODEL.test(id))
+  const preferred = PREFERRED_CHAT_MODELS.filter((m) => usable.includes(m))
+  const rest = usable.filter((m) => !PREFERRED_CHAT_MODELS.includes(m)).sort()
+  return [...preferred, ...rest]
+}
+
+/** Speech-recognition models in the order this app would like to use them. */
+export function rankSttModels(ids: string[]): string[] {
+  const usable = ids.filter((id) => SPEECH_MODEL.test(id) && !ENGLISH_ONLY_SPEECH.test(id))
+  const preferred = PREFERRED_STT_MODELS.filter((m) => usable.includes(m))
+  const rest = usable.filter((m) => !PREFERRED_STT_MODELS.includes(m)).sort()
+  return [...preferred, ...rest]
 }
 
 export interface Transcription {
@@ -179,7 +258,21 @@ export function parseChat(json: unknown): string {
   return content.replace(/^["'`\s]+|["'`\s]+$/g, '').trim()
 }
 
+/** The account cannot use this model name (disabled, renamed, or not granted). */
+const MODEL_UNAVAILABLE =
+  /model_not_found|does not exist|do not have access|no access to (this |the )?model|model_permission_blocked|decommissioned|invalid model|model[^.\n]*not found|model is not supported|unsupported model/i
+
+export function isModelMissing(status: number, message: string): boolean {
+  if (MODEL_UNAVAILABLE.test(message)) return true
+  // chat/completions and audio/transcriptions only 404 over their model name.
+  return status === 404
+}
+
 export function describeGroqError(status: number, message: string): GroqError {
+  // A blocked model answers 403 like a blocked key does, so read the message first.
+  if (isModelMissing(status, message)) {
+    return new GroqError('이 모델을 쓸 수 없습니다. 쓸 수 있는 모델로 다시 시도합니다.', false, true)
+  }
   if (status === 401 || status === 403 || /invalid api key|unauthorized/i.test(message)) {
     return new GroqError('Groq API 키가 올바르지 않습니다. 설정에서 키를 확인하세요.', true)
   }
@@ -187,10 +280,6 @@ export function describeGroqError(status: number, message: string): GroqError {
     return new GroqError('Groq 무료 사용량 한도에 걸렸습니다. 잠시 뒤 자동으로 다시 됩니다.', false)
   }
   if (status === 413) return new GroqError('녹음이 너무 깁니다. 짧게 나눠 말해 주세요.', false)
-  if (status === 400 && /model/i.test(message)) {
-    return new GroqError(`모델 이름을 확인하세요. (${message})`, true)
-  }
-  if (status === 404) return new GroqError(`Groq 모델을 찾을 수 없습니다. (${message})`, true)
   return new GroqError(`Groq 오류 ${status}: ${message || '알 수 없는 오류'}`, false)
 }
 
@@ -214,6 +303,26 @@ export async function transcribeAudio(
   model = GROQ_STT_MODEL,
   fetchFn: typeof fetch = fetch,
 ): Promise<Transcription> {
+  const first = resolvedModels.get(`${keyId(apiKey)}|stt|${model}`) ?? model
+  try {
+    const t = await transcribeOnce(pcm, apiKey, first, fetchFn)
+    rememberModel(apiKey, 'stt', model, first)
+    return t
+  } catch (e) {
+    if (!(e instanceof GroqError) || !e.modelMissing) throw e
+    const next = await nextSttModel(apiKey, fetchFn, new Set([first]))
+    const t = await transcribeOnce(pcm, apiKey, next, fetchFn)
+    rememberModel(apiKey, 'stt', model, next)
+    return t
+  }
+}
+
+async function transcribeOnce(
+  pcm: Int16Array,
+  apiKey: string,
+  model: string,
+  fetchFn: typeof fetch,
+): Promise<Transcription> {
   let res: Response
   try {
     res = await fetchFn(`${GROQ_BASE}/audio/transcriptions`, {
@@ -228,6 +337,38 @@ export async function transcribeAudio(
   return parseTranscription(await res.json().catch(() => ({})))
 }
 
+/** Lists every model the key can see, exactly as the console shows it. */
+export async function listModelIds(apiKey: string, fetchFn: typeof fetch = fetch): Promise<string[]> {
+  let res: Response
+  try {
+    res = await fetchFn(`${GROQ_BASE}/models`, { headers: { Authorization: `Bearer ${apiKey}` } })
+  } catch {
+    throw new GroqError('인터넷 연결을 확인하세요.', false)
+  }
+  if (!res.ok) throw describeGroqError(res.status, await readError(res))
+  const json = (await res.json().catch(() => ({}))) as { data?: { id?: string }[] }
+  return Array.isArray(json.data) ? json.data.map((m) => m.id ?? '').filter(Boolean) : []
+}
+
+const NO_CHAT_MODEL =
+  'Groq에서 지금 쓸 수 있는 번역 모델이 없습니다. console.groq.com 의 모델 사용량·제한을 확인하세요.'
+
+/** Picks the next usable chat model the key offers, skipping the ones that failed. */
+async function nextChatModel(apiKey: string, fetchFn: typeof fetch, tried: Set<string>): Promise<string> {
+  const ranked = rankChatModels(await listModelIds(apiKey, fetchFn))
+  if (ranked[0]) suggestedModels.set(keyId(apiKey), ranked[0])
+  const pick = ranked.find((m) => !tried.has(m))
+  if (!pick) throw new GroqError(NO_CHAT_MODEL, true)
+  return pick
+}
+
+async function nextSttModel(apiKey: string, fetchFn: typeof fetch, tried: Set<string>): Promise<string> {
+  const ranked = rankSttModels(await listModelIds(apiKey, fetchFn))
+  const pick = ranked.find((m) => !tried.has(m))
+  if (!pick) throw new GroqError('Groq에서 쓸 수 있는 음성인식 모델을 찾지 못했습니다.', true)
+  return pick
+}
+
 export async function translateText(
   text: string,
   lang: 'vi' | 'ko',
@@ -235,6 +376,32 @@ export async function translateText(
   model = GROQ_CHAT_MODEL,
   partial = false,
   fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  let current = resolvedModels.get(`${keyId(apiKey)}|chat|${model}`) ?? model
+  const tried = new Set<string>()
+  // A model name this account cannot use must not reach the user: swap it for
+  // one the account does offer and retry, then remember the swap.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    tried.add(current)
+    try {
+      const out = await translateOnce(text, lang, apiKey, current, partial, fetchFn)
+      rememberModel(apiKey, 'chat', model, current)
+      return out
+    } catch (e) {
+      if (!(e instanceof GroqError) || !e.modelMissing) throw e
+      current = await nextChatModel(apiKey, fetchFn, tried)
+    }
+  }
+  throw new GroqError('Groq 번역 모델을 바꿔도 계속 실패합니다. 잠시 뒤 다시 시도하세요.', false)
+}
+
+async function translateOnce(
+  text: string,
+  lang: 'vi' | 'ko',
+  apiKey: string,
+  model: string,
+  partial: boolean,
+  fetchFn: typeof fetch,
 ): Promise<string> {
   let res: Response
   try {
@@ -279,17 +446,19 @@ export async function translateUtterance(
 /** Cheap key check: lists models instead of sending audio. */
 export async function checkApiKey(apiKey: string, fetchFn: typeof fetch = fetch): Promise<string> {
   if (!apiKey.trim()) throw new GroqError('API 키를 입력하세요.', true)
-  let res: Response
-  try {
-    res = await fetchFn(`${GROQ_BASE}/models`, { headers: { Authorization: `Bearer ${apiKey}` } })
-  } catch {
-    throw new GroqError('인터넷 연결을 확인하세요.', false)
+  const ids = await listModelIds(apiKey, fetchFn)
+  const chat = rankChatModels(ids)
+  const stt = rankSttModels(ids)
+  // Remember what this key can use, so the first utterance translates with a
+  // model the account really has instead of failing once on a blocked name.
+  if (chat[0]) {
+    rememberModel(apiKey, 'chat', GROQ_CHAT_MODEL, chat[0])
+    rememberModel(apiKey, 'chat', GROQ_FAST_CHAT_MODEL, chat[0])
   }
-  if (!res.ok) throw describeGroqError(res.status, await readError(res))
-  const json = (await res.json().catch(() => ({}))) as { data?: { id?: string }[] }
-  const ids = Array.isArray(json.data) ? json.data.map((m) => m.id ?? '') : []
-  const whisper = ids.includes(GROQ_STT_MODEL)
-  const chat = ids.includes(GROQ_CHAT_MODEL)
-  if (!whisper && !chat && ids.length) return 'Groq 키는 정상입니다 (모델 목록 확인 필요)'
-  return `Groq 키가 정상입니다 · ${whisper ? '음성인식' : ''}${whisper && chat ? ' + ' : ''}${chat ? '번역' : ''}`.trim()
+  if (stt[0]) rememberModel(apiKey, 'stt', GROQ_STT_MODEL, stt[0])
+  const parts: string[] = []
+  if (stt[0]) parts.push('음성인식')
+  if (chat[0]) parts.push(`번역 모델 ${chat[0]}`)
+  if (!parts.length) return 'Groq 키는 정상입니다 (쓸 수 있는 모델이 없습니다)'
+  return `Groq 키가 정상입니다 · ${parts.join(' + ')}`
 }

@@ -3,6 +3,7 @@ import './styles.css'
 import { checkEngineKey, engineLabel, errorInfo, hasEngineKey, missingKeyMessage, translateAudio } from './engine'
 import { bodyGeometry, connectGlasses } from './glasses'
 import type { GeminiResult } from './gemini'
+import { suggestedChatModel } from './groq'
 import { renderLens } from './lens'
 import { SETTINGS_KEY, parseSettings, type Mode, type MicSource, type Settings } from './settings'
 import { speakVietnamese, stopSpeaking } from './speech'
@@ -16,6 +17,7 @@ import {
   setMode,
   setPauseButton,
   setStatus,
+  showGroqChatModel,
   showKeyCheck,
 } from './ui'
 import { pcmToInt16, rms } from './vad'
@@ -367,7 +369,17 @@ mountUi(settings, glasses.isReal, {
       geminiModel: model || settings.geminiModel,
     }
     checkEngineKey(probe)
-      .then((msg) => showKeyCheck(msg, 'ok', engine))
+      .then((msg) => {
+        showKeyCheck(msg, 'ok', engine)
+        // The key may live on a project that blocks the saved model; keep the
+        // one it actually offers so the next sentence needs no retry.
+        if (engine !== 'groq') return
+        const found = suggestedChatModel(key)
+        if (!found || found === settings.groqChatModel) return
+        settings = { ...settings, groqChatModel: found }
+        persist(settings)
+        showGroqChatModel(found)
+      })
       .catch((e: unknown) => showKeyCheck(errorInfo(e).message, 'error', engine))
   },
 })
