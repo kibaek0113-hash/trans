@@ -146,8 +146,18 @@ export function setStatus(kind: StatusKind, text: string): void {
   chip.textContent = text
 }
 
+export type PauseState = 'running' | 'paused' | 'idle'
+
+/** The button doubles as start, pause and resume depending on the stream. */
+export function setPauseButton(state: PauseState): void {
+  const btn = $('#pause-btn')
+  btn.textContent = state === 'running' ? '일시정지' : state === 'paused' ? '다시 시작' : '시작'
+  btn.dataset.state = state
+}
+
+/** @deprecated kept for readability at call sites that only know paused/running */
 export function setPaused(paused: boolean): void {
-  $('#pause-btn').textContent = paused ? '다시 시작' : '일시정지'
+  setPauseButton(paused ? 'paused' : 'running')
 }
 
 function openBig() {

@@ -7,7 +7,7 @@ import { renderLens } from './lens'
 import { SETTINGS_KEY, parseSettings, type Mode, type Settings } from './settings'
 import { speakVietnamese, stopSpeaking } from './speech'
 import { Transcript } from './transcript'
-import { mountUi, renderConversation, setMode, setPaused, setStatus, showKeyCheck } from './ui'
+import { mountUi, renderConversation, setMode, setPauseButton, setStatus, showKeyCheck } from './ui'
 
 const RENDER_DELAY_MS = 120
 const AUTO_SPEAK_DELAY_MS = 400
@@ -160,7 +160,7 @@ async function start() {
 
   if (!settings.geminiKey) {
     setStatus('error', 'Gemini API 키를 입력하세요 (아래 설정).')
-    setPaused(true)
+    setPauseButton('idle')
     await showLensStatus('휴대폰에서 Gemini 키를 입력하세요')
     return
   }
@@ -176,9 +176,9 @@ async function start() {
       },
     },
   )
-  setPaused(false)
+  setPauseButton('running')
   if (!micOn) await startMic()
-  if (!paused && !micOn) setPaused(true)
+  if (!paused && !micOn) setPauseButton('paused')
 }
 
 async function togglePause() {
@@ -187,7 +187,7 @@ async function togglePause() {
     return
   }
   paused = !paused
-  setPaused(paused)
+  setPauseButton(paused ? 'paused' : 'running')
   stream.setPaused(paused)
   if (paused) {
     if (speakTimer) clearTimeout(speakTimer)

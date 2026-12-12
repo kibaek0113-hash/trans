@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type Settings } from '../src/settings'
 import { Transcript } from '../src/transcript'
-import { mountUi, renderConversation, setMode, setPaused, setStatus, showKeyCheck } from '../src/ui'
+import { mountUi, renderConversation, setMode, setPauseButton, setStatus, showKeyCheck } from '../src/ui'
 
 const html = readFileSync(join(process.cwd(), 'index.html'), 'utf8')
 const bodyHtml = html
@@ -127,10 +127,12 @@ describe('phone screen', () => {
     expect(document.querySelector('#status')?.getAttribute('data-kind')).toBe('live')
     expect(document.querySelector('#status')?.textContent).toBe('듣는 중 · 베트남어만')
 
-    setPaused(true)
+    setPauseButton('paused')
     expect(document.querySelector('#pause-btn')?.textContent).toBe('다시 시작')
-    setPaused(false)
+    setPauseButton('running')
     expect(document.querySelector('#pause-btn')?.textContent).toBe('일시정지')
+    setPauseButton('idle')
+    expect(document.querySelector('#pause-btn')?.textContent).toBe('시작')
 
     showKeyCheck('키가 정상입니다', 'ok')
     expect(document.querySelector('#check-note')?.getAttribute('data-kind')).toBe('ok')
