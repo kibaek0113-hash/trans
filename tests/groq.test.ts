@@ -3,6 +3,7 @@ import {
   buildChatRequest,
   buildTranscriptionForm,
   cachedChatModel,
+  CHAT_EMPTY_REMINDER,
   CHAT_PLAIN_REMINDER,
   CHAT_SYSTEM,
   checkApiKey,
@@ -81,6 +82,16 @@ describe('classify', () => {
 
   it('drops a Whisper no-speech segment', () => {
     expect(classify('Xin chào', 'vi', 0.9)).toBe('other')
+    expect(classify('Cái này bao nhiêu tiền?', 'vi', 0.95)).toBe('other')
+  })
+
+  it('keeps film dialogue that background music scored as uncertain speech', () => {
+    // A movie's music and effects push real dialogue to 0.6–0.85; the old 0.6
+    // cutoff dropped every such line before it could be translated.
+    expect(classify('Cái này bao nhiêu tiền?', 'vi', 0.62)).toBe('vi')
+    expect(classify('Anh ấy đang ở đâu?', 'vi', 0.8)).toBe('vi')
+    expect(classify('Anh ấy đang ở đâu?', 'vi', 0.85)).toBe('vi')
+    expect(classify('Anh ấy đang ở đâu?', 'vi', 0.86)).toBe('other')
   })
 
   it('drops repetitive garbage', () => {
@@ -111,6 +122,8 @@ describe('requests', () => {
     const form = buildTranscriptionForm(new Uint8Array(100), GROQ_STT_MODEL)
     expect(form.get('model')).toBe('whisper-large-v3-turbo')
     expect(form.get('response_format')).toBe('verbose_json')
+    // Forcing a language would transcribe the wearer's Korean as Vietnamese.
+    expect(form.get('language')).toBeNull()
     const file = form.get('file') as File
     expect(file).toBeTruthy()
     expect(file.type).toBe('audio/wav')
@@ -128,6 +141,10 @@ describe('requests', () => {
     expect(req.messages[0].content).toBe(CHAT_SYSTEM)
     expect(CHAT_SYSTEM).toContain('plain text')
     expect(CHAT_SYSTEM).not.toContain('json_object')
+    // An empty answer used to be allowed for anything that looked like noise or
+    // a fragment, which is what left the lens on "번역 중…" during a film.
+    expect(CHAT_SYSTEM).not.toContain('answer with nothing at all')
+    expect(CHAT_SYSTEM.toLowerCase()).toContain('never answer with an empty message')
     expect(req.messages[1].content).toContain('language: vi')
     expect(req.messages[1].content).toContain('progress: final')
   })
@@ -261,6 +278,56 @@ describe('translateUtterance', () => {
     const err = await translateText('xin chào', 'vi', 'k', GROQ_CHAT_MODEL, false, offline).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(GroqError)
     expect((err as GroqError).message).toContain('인터넷')
+  })
+})
+
+describe('an empty answer to a valid transcript', () => {
+  const pcm = new Int16Array(800).fill(500)
+
+  it('is asked once more, with the empty-answer rule spelled out', async () => {
+    let chatCalls = 0
+    const bodies: { messages: { role: string; content: string }[] }[] = []
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      bodies.push(JSON.parse(String(init.body)))
+      chatCalls++
+      return chatCalls === 1 ? chat('') : chat('얼마예요?')
+    }) as unknown as typeof fetch
+
+    const r = await translateUtterance(pcm, 'k', {}, fetchFn)
+    expect(r).toEqual({ language: 'vi', original: 'Bao nhiêu tiền?', translation: '얼마예요?' })
+    expect(chatCalls).toBe(2)
+    expect(bodies[1].messages[bodies[1].messages.length - 1]).toEqual({
+      role: 'system',
+      content: CHAT_EMPTY_REMINDER,
+    })
+  })
+
+  it('never drops the sentence: the transcript itself goes up when both tries are empty', async () => {
+    let chatCalls = 0
+    const fetchFn = (async (url: string) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Cái này bao nhiêu tiền?', language: 'vi' })
+      chatCalls++
+      return chat('')
+    }) as unknown as typeof fetch
+
+    const r = await translateUtterance(pcm, 'k', {}, fetchFn)
+    expect(chatCalls).toBe(2)
+    expect(r.language).toBe('vi')
+    expect(r.translation).toContain('Cái này bao nhiêu tiền?')
+  })
+
+  it('does not spend a second request on an empty snapshot', async () => {
+    let chatCalls = 0
+    const fetchFn = (async (url: string) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      chatCalls++
+      return chat('')
+    }) as unknown as typeof fetch
+
+    const r = await translateUtterance(pcm, 'k', { partial: true }, fetchFn)
+    expect(chatCalls).toBe(1)
+    expect(r).toMatchObject({ language: 'vi', translation: '' })
   })
 })
 

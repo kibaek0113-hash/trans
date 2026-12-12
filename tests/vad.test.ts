@@ -25,9 +25,30 @@ describe('Segmenter', () => {
     feed(s, 5000, 1000) // speech
     feed(s, 50, 1000) // silence ends it
     expect(out).toHaveLength(1)
-    // ~300 ms pre-roll + 1000 ms speech + 850 ms trailing silence
-    expect(out[0].length / 16).toBeGreaterThan(1900)
-    expect(out[0].length / 16).toBeLessThan(2400)
+    // 300 ms pre-roll (with the first 150 ms of speech inside it) + the rest of
+    // the 1000 ms of speech + 600 ms trailing silence
+    expect(out[0].length / 16).toBeGreaterThan(1700)
+    expect(out[0].length / 16).toBeLessThan(1850)
+  })
+
+  it('ends a line of film dialogue on a short pause instead of holding 15 s', () => {
+    const out: Int16Array[] = []
+    const s = new Segmenter((p) => out.push(p))
+    feed(s, 50, 500)
+    feed(s, 5000, 800)
+    feed(s, 50, 700) // 700 ms of quiet: enough, where 850 ms used to be required
+    expect(out).toHaveLength(1)
+  })
+
+  it('cuts unbroken sound (a film soundtrack) into 5 s pieces with no silence at all', () => {
+    const out: Int16Array[] = []
+    const s = new Segmenter((p) => out.push(p))
+    feed(s, 5000, 12000) // 12 s of loud audio, never a pause
+    expect(out).toHaveLength(2)
+    for (const pcm of out) {
+      expect(pcm.length / 16).toBeGreaterThan(4800)
+      expect(pcm.length / 16).toBeLessThan(5200)
+    }
   })
 
   it('hears quiet, slightly distant speech (the mic used to miss it)', () => {
@@ -81,7 +102,9 @@ describe('Segmenter', () => {
     // Each snapshot is what was spoken so far.
     expect(partials[0].length).toBeLessThan(partials[1].length)
     expect(finals).toHaveLength(1)
-    expect(finals[0].length / 16).toBeGreaterThan(5000)
+    // 4.5 s of speech plus pre-roll and trailing silence, capped at 5 s.
+    expect(finals[0].length / 16).toBeGreaterThan(4500)
+    expect(finals[0].length / 16).toBeLessThanOrEqual(5000)
   })
 
   it('reports when speech starts', () => {
@@ -255,5 +278,12 @@ describe('startLiveStream', () => {
     const { s, statuses } = streamWith({ translate: async () => vi, hasKey: false })
     expect(statuses[0]).toContain('키')
     s.close()
+  })
+
+  it('translates every 5 s of unbroken film audio instead of waiting 15 s', async () => {
+    const { s, finals } = streamWith({ translate: async () => vi, livePreview: false })
+    feed(s, 5000, 12000) // a movie playing: loud the whole time
+    await new Promise((r) => setTimeout(r, 30))
+    expect(finals.length).toBeGreaterThanOrEqual(2)
   })
 })

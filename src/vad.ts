@@ -22,6 +22,16 @@ export const SENSITIVITY_FACTOR: Record<Sensitivity, number> = {
   low: 3.5,
 }
 
+/**
+ * Longest utterance sent as one piece. A film soundtrack, a TV in the room or a
+ * long monologue never falls silent long enough for the silence cut, so this is
+ * what keeps captions arriving every few seconds instead of after 15 s.
+ */
+export const DEFAULT_MAX_UTTERANCE_MS = 5000
+
+/** How long a pause ends an utterance. Short enough to cut dialogue between lines. */
+export const DEFAULT_END_SILENCE_MS = 600
+
 export interface VadOptions {
   /** Silence that ends an utterance. */
   endSilenceMs?: number
@@ -96,12 +106,12 @@ export class Segmenter {
     private onUtterance: (pcm: Int16Array) => void,
     opts: VadOptions = {},
   ) {
-    // A Vietnamese sentence often ends with a longer trailing breath than Thai,
-    // so a slightly longer silence window keeps one sentence in one request.
-    this.endSilence = ms(opts.endSilenceMs ?? 850)
+    // A pause this long ends the utterance. It used to be 850 ms, which left a
+    // film's dialogue running into one long block.
+    this.endSilence = ms(opts.endSilenceMs ?? DEFAULT_END_SILENCE_MS)
     this.minSpeech = ms(opts.minSpeechMs ?? 150)
     this.preRoll = ms(opts.preRollMs ?? 300)
-    this.maxLen = ms(opts.maxUtteranceMs ?? 15000)
+    this.maxLen = ms(opts.maxUtteranceMs ?? DEFAULT_MAX_UTTERANCE_MS)
     const preset = opts.sensitivity ?? 'high'
     this.minRms = opts.minRms ?? SENSITIVITY_RMS[preset]
     this.noiseFactor = opts.noiseFactor ?? SENSITIVITY_FACTOR[preset]

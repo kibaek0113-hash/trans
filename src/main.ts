@@ -117,13 +117,15 @@ function micTag(): string {
 
 function showLive() {
   const eng = engineLabel(settings)
+  // The lens status bar keeps saying how to read it (listening) instead of
+  // sitting on "번역 중…" while continuous audio keeps a request in flight; the
+  // pending count belongs on the phone.
   if (pendingCount > 0) {
-    setStatus('live', `번역하는 중… · ${eng}`)
-    void showLensStatus('● 번역 중…')
+    setStatus('live', `듣는 중 · 번역 중 ${pendingCount} · ${eng}`)
   } else {
     setStatus('live', `듣는 중 · ${modeTag()} · ${eng} · ${micTag()}`)
-    void showLensStatus(`● 듣는 중  ${modeTag()}`)
   }
+  void showLensStatus(`● 듣는 중  ${modeTag()}`)
 }
 
 function onStreamStatus(s: 'live' | 'error' | 'closed', detail?: string) {

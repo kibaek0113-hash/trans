@@ -122,9 +122,16 @@ Answer with ONLY the translated sentence in plain text: no JSON, no braces, no m
 
 - vi -> natural, short spoken Korean in 해요체 for a tiny glasses lens. At most about 12 words. Never add commentary, never romanize.
 - ko -> natural, short spoken Vietnamese with full diacritics, the way a Vietnamese person would actually say it.
-- The transcript may be cut off mid-sentence (progress: "partial"). Translate what is there; do not invent the rest.
+- The transcript may be cut off mid-sentence (progress: "partial"), colloquial, or heard through music, because it comes from a microphone in a noisy place or from a film soundtrack. Translate what is there; do not invent the rest.
 - Keep names, numbers, prices and times exactly; write numbers as digits.
-- If the transcript is empty, noise, music, or not understandable speech, answer with nothing at all.`
+- The transcript was already checked to be Vietnamese (or Korean) speech. Always answer with a short translation, even of a fragment. Never answer with an empty message.`
+
+/**
+ * Added on the retry when a valid transcript came back with an empty answer.
+ * Small models skip short or colloquial fragments when told they may stay silent.
+ */
+export const CHAT_EMPTY_REMINDER =
+  'Your previous answer was empty. Translate the transcript above now: one short natural sentence in plain text. Never answer with an empty message.'
 
 /** Added on the second try when Groq's own JSON validator rejected the first answer. */
 export const CHAT_PLAIN_REMINDER =
@@ -191,13 +198,20 @@ const VI_NAMES = /^(vi|vie|vietnamese|tiếng việt|tieng viet)$/i
 const KO_NAMES = /^(ko|kor|korean|한국어|한국)$/i
 
 /**
+ * Whisper's own "no speech" score above which a segment is treated as noise.
+ * A film's music and effects push real dialogue to 0.6–0.85, so the cutoff sits
+ * just under the range where Whisper's answer is certainly not speech.
+ */
+export const NO_SPEECH_MAX = 0.85
+
+/**
  * Decides which language was spoken. Only "vi" may reach the glasses lens, so
  * anything uncertain falls to "other" (or "ko" when Hangul is present).
  */
 export function classify(text: string, language?: string, noSpeechProb?: number): DetectedLang {
   const t = text.trim()
   if (!t) return 'other'
-  if ((noSpeechProb ?? 0) > 0.6) return 'other'
+  if ((noSpeechProb ?? 0) > NO_SPEECH_MAX) return 'other'
   if (isNoise(t) || isRepetitive(t)) return 'other'
   if (CJK_CHARS.test(t)) return 'other'
   if (looksKorean(t)) return 'ko'
@@ -236,6 +250,9 @@ export function buildTranscriptionForm(wav: Uint8Array, model = GROQ_STT_MODEL):
   form.append('model', model)
   form.append('response_format', 'verbose_json')
   form.append('temperature', '0')
+  // No `language` hint on purpose. In Vietnamese-only mode the wearer may still
+  // say a Korean word; forcing 'vi' would turn that into garbled Vietnamese and
+  // put it on the lens. Auto-detect plus classify() is what keeps the lens clean.
   return form
 }
 
@@ -251,12 +268,14 @@ export function buildChatRequest(
   model: string,
   partial = false,
   remind = false,
+  force = false,
 ) {
   const messages = [
     { role: 'system', content: CHAT_SYSTEM },
     { role: 'user', content: `language: ${lang}\nprogress: ${partial ? 'partial' : 'final'}\ntranscript: ${original}` },
   ]
   if (remind) messages.push({ role: 'system', content: CHAT_PLAIN_REMINDER })
+  if (force) messages.push({ role: 'system', content: CHAT_EMPTY_REMINDER })
   return { model, messages, temperature: 0, max_tokens: 200 }
 }
 
@@ -437,6 +456,8 @@ export async function translateText(
   model = GROQ_CHAT_MODEL,
   partial = false,
   fetchFn: typeof fetch = fetch,
+  /** The last answer was empty: tell the model it must translate this time. */
+  force = false,
 ): Promise<string> {
   let current = resolvedModels.get(`${keyId(apiKey)}|chat|${model}`) ?? model
   const tried = new Set<string>()
@@ -445,7 +466,7 @@ export async function translateText(
   for (let attempt = 0; attempt < 3; attempt++) {
     tried.add(current)
     try {
-      const out = await translateOnce(text, lang, apiKey, current, partial, fetchFn)
+      const out = await translateOnce(text, lang, apiKey, current, partial, fetchFn, force)
       rememberModel(apiKey, 'chat', model, current)
       return out
     } catch (e) {
@@ -463,15 +484,16 @@ async function translateOnce(
   model: string,
   partial: boolean,
   fetchFn: typeof fetch,
+  force = false,
 ): Promise<string> {
-  const first = await postChat(text, lang, apiKey, model, partial, fetchFn)
+  const first = await postChat(text, lang, apiKey, model, partial, fetchFn, false, force)
   if (first.ok) return parseChat(await first.json().catch(() => ({})))
   const failure = await readError(first)
   if (!isJsonValidateFailure(first.status, failure)) throw describeGroqError(first.status, failure)
   // Groq's validator refused the generation. Nothing here asked for JSON, so the
   // whole call is repeated once with the plain-text rule spelled out again
   // instead of failing the utterance in front of the traveler.
-  const retry = await postChat(text, lang, apiKey, model, partial, fetchFn, true)
+  const retry = await postChat(text, lang, apiKey, model, partial, fetchFn, true, force)
   if (retry.ok) return parseChat(await retry.json().catch(() => ({})))
   throw describeGroqError(retry.status, await readError(retry))
 }
@@ -485,12 +507,13 @@ async function postChat(
   partial: boolean,
   fetchFn: typeof fetch,
   remind = false,
+  force = false,
 ): Promise<Response> {
   try {
     return await fetchFn(`${GROQ_BASE}/chat/completions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildChatRequest(text, lang, model, partial, remind)),
+      body: JSON.stringify(buildChatRequest(text, lang, model, partial, remind, force)),
     })
   } catch {
     throw new GroqError('인터넷 연결을 확인하세요.', false)
@@ -518,8 +541,26 @@ export async function translateUtterance(
   if (language === 'ko' && !opts.allowKorean) return { language: 'ko', original, translation: '' }
   // Snapshots use the fastest model; the finished sentence gets the accurate one.
   const chatModel = opts.partial ? GROQ_FAST_CHAT_MODEL : (opts.chatModel ?? GROQ_CHAT_MODEL)
-  const translation = await translateText(original, language, apiKey, chatModel, opts.partial ?? false, fetchFn)
-  if (language === 'vi' && !translation) return { language: 'other', original, translation: '' }
+  let translation = await translateText(
+    original,
+    language,
+    apiKey,
+    chatModel,
+    opts.partial ?? false,
+    fetchFn,
+  )
+  if (language === 'vi' && !translation && !opts.partial) {
+    // A small model sometimes answers a valid Vietnamese transcript with
+    // nothing at all. Ask once more, plainly, instead of dropping a sentence the
+    // wearer is waiting to read.
+    translation = await translateText(original, language, apiKey, chatModel, false, fetchFn, true)
+  }
+  if (language === 'vi' && !translation) {
+    // Snapshots may pass empty (the stream skips them); a finished sentence may
+    // not: show the transcript itself rather than letting the lens sit at "…".
+    if (opts.partial) return { language, original, translation: '' }
+    translation = `[원문] ${original}`.slice(0, 160)
+  }
   return { language, original, translation }
 }
 
