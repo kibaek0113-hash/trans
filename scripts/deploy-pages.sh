@@ -68,3 +68,19 @@ for path in "" "vn-only-trans.ehpk"; do
   done
   [ "$code" = "200" ] || { echo "Still not 200: $BASE$path ($code)" >&2; exit 1; }
 done
+
+# A 200 is not proof: GitHub Pages' edge cache (max-age=600) keeps serving the
+# previous build for up to ten minutes, which once looked like a finished deploy.
+# Wait until the page itself names the script file this build just made.
+ASSET="$(grep -o 'assets/index-[^"]*\.js' "$ROOT/dist/index.html" | head -1)"
+if [ -n "$ASSET" ]; then
+  served=""
+  for _ in $(seq 1 40); do
+    served="$(curl -s "$BASE" | grep -o 'assets/index-[^"]*\.js' | head -1)"
+    [ "$served" = "$ASSET" ] && { echo "OK live asset $ASSET"; break; }
+    sleep 15
+  done
+  [ "$served" = "$ASSET" ] || { echo "Still serving $served (want $ASSET)" >&2; exit 1; }
+else
+  echo "No built script found in dist/index.html; skipped the cache check" >&2
+fi
