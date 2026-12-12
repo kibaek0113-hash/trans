@@ -870,3 +870,56 @@ describe('1.3.6: relay button, voice stop and rate refresh', () => {
     resetRates()
   })
 })
+
+describe('1.3.7: a saved MacroDroid webhook is a voice in the Even WebView', () => {
+  const WEBHOOK = 'https://trigger.macrodroid.com/a/b'
+  const soundKo = () => document.querySelector<HTMLButtonElement>('#tts-test-ko')!
+  const soundVi = () => document.querySelector<HTMLButtonElement>('#tts-test-vi')!
+  const speakBtn = () => document.querySelector<HTMLButtonElement>('#speak-btn')!
+  const testNote = () => document.querySelector('#tts-test-note')!.textContent ?? ''
+  const voiceNote = () => document.querySelector('#tts-note')!.textContent ?? ''
+
+  it('unlocks the sound tests and 🔊 다시 읽기 at boot, with the webhook wording', () => {
+    // happy-dom has no speech synthesis, as the Even WebView does not.
+    mount({ ttsWebhookUrl: WEBHOOK })
+    expect(soundKo().disabled).toBe(false)
+    expect(soundVi().disabled).toBe(false)
+    expect(speakBtn().hidden).toBe(false)
+    expect(testNote()).toContain('MacroDroid 웹훅으로 이어폰/스피커에 읽어 줍니다.')
+    expect(testNote()).not.toContain('이 화면에서는')
+    expect(voiceNote()).not.toContain('이 화면에서는')
+  })
+
+  it('keeps them locked with no webhook and no speech engine', () => {
+    mount()
+    expect(soundKo().disabled).toBe(true)
+    expect(soundVi().disabled).toBe(true)
+    expect(speakBtn().hidden).toBe(true)
+    expect(testNote()).toContain('이 화면에서는')
+    expect(voiceNote()).toContain('이 화면에서는')
+  })
+
+  it('unlocks on the same Save that stores the webhook, and locks when it is cleared', () => {
+    const { handlers } = mount()
+    expect(soundKo().disabled).toBe(true)
+    const input = document.querySelector<HTMLInputElement>('#set-tts-webhook')!
+    const form = document.querySelector<HTMLFormElement>('#settings-form')!
+
+    input.value = WEBHOOK
+    form.dispatchEvent(new Event('submit'))
+    expect(handlers.onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ ttsWebhookUrl: WEBHOOK }),
+    )
+    // No restart: the tap works as soon as the form is saved.
+    expect(soundKo().disabled).toBe(false)
+    expect(soundVi().disabled).toBe(false)
+    expect(speakBtn().hidden).toBe(false)
+
+    input.value = ''
+    form.dispatchEvent(new Event('submit'))
+    expect(soundKo().disabled).toBe(true)
+    expect(soundVi().disabled).toBe(true)
+    expect(speakBtn().hidden).toBe(true)
+    expect(testNote()).toContain('이 화면에서는')
+  })
+})

@@ -263,13 +263,10 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     flash('#save-note', '저장했습니다. 다시 연결합니다.')
   })
 
-  if (!speechAvailable()) {
-    $('#speak-btn').hidden = true
-    for (const id of ['#tts-test-ko', '#tts-test-vi']) $<HTMLButtonElement>(id).disabled = true
-    $('#tts-note').textContent = '이 화면에서는 음성 읽기를 쓸 수 없습니다.'
-    $('#tts-test-note').textContent =
-      '이 화면에서는 음성 읽기를 쓸 수 없습니다. 휴대폰의 Even 앱에서 열어 보세요.'
-  } else {
+  // 1.3.7: whether the sound test and 🔊 다시 읽기 are usable is decided in
+  // setRelayOptions, which counts a saved MacroDroid webhook as a voice (the
+  // Even WebView has no speech engine, the phone reads the line instead).
+  if (speechAvailable()) {
     ttsVoiceCheck = () => {
       const target = testedTarget()
       const missing = [!hasVoice('ko') ? '한국어' : '', !hasVoice(target) ? languageName(target) : ''].filter(
@@ -736,6 +733,35 @@ export function setRelayOptions(s: Settings): void {
       ? 'MacroDroid 웹훅이 설정되어 있습니다. 이 화면 대신 폰의 음성으로 읽어 이어폰으로 들려주고, ⏹ 정지·안경 두 번 탭은 같은 주소로 멈춤 신호를 보냅니다.'
       : ''
     note.hidden = !hasSpeechWebhook(s)
+  }
+  // 1.3.7: a saved MacroDroid webhook is a voice even in the Even WebView, which
+  // has no speech engine of its own — the phone reads the line over the earbuds.
+  // The sound-test buttons and 🔊 다시 읽기 must unlock on the same Save (and at
+  // boot), not after a restart, and must lock again when the webhook is cleared.
+  const webhook = hasSpeechWebhook(s)
+  const spoken = speechAvailable()
+  const voice = spoken || webhook
+  for (const id of ['#tts-test-ko', '#tts-test-vi']) {
+    const testBtn = document.querySelector<HTMLButtonElement>(id)
+    if (testBtn) testBtn.disabled = !voice
+  }
+  const speakBtn = document.querySelector<HTMLButtonElement>('#speak-btn')
+  if (speakBtn) speakBtn.hidden = !voice
+  const testNote = document.getElementById('tts-test-note')
+  if (testNote) {
+    if (!spoken && webhook) {
+      testNote.textContent = 'MacroDroid 웹훅으로 이어폰/스피커에 읽어 줍니다.'
+      testNote.dataset.kind = ''
+    } else if (!voice) {
+      testNote.textContent =
+        '이 화면에서는 음성 읽기를 쓸 수 없습니다. 휴대폰의 Even 앱에서 열어 보세요.'
+      testNote.dataset.kind = ''
+    }
+  }
+  const ttsNote = document.getElementById('tts-note')
+  if (ttsNote) {
+    if (!voice) ttsNote.textContent = '이 화면에서는 음성 읽기를 쓸 수 없습니다.'
+    else if (!spoken) ttsNote.textContent = ''
   }
   // Saving a webhook makes ⏹ 정지 usable at once: MacroDroid may already be
   // reading a line, and it never reports that it finished.
