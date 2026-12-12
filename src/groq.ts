@@ -12,25 +12,31 @@ import { toWav } from './gemini'
 
 export const GROQ_BASE = 'https://api.groq.com/openai/v1'
 export const GROQ_STT_MODEL = 'whisper-large-v3-turbo'
-/** Default translation model: exposed on almost every Groq project, free tier included. */
-export const GROQ_CHAT_MODEL = 'llama-3.1-8b-instant'
+/**
+ * Default translation model: the strongest free multilingual model on Groq, so
+ * the finished sentence on the lens reads naturally rather than word for word.
+ * Projects that cannot use it are swapped to the best name they do offer
+ * (`nextChatModel`), so this name is a wish, not a requirement.
+ */
+export const GROQ_CHAT_MODEL = 'meta-llama/llama-4-maverick-17b-128e-instruct'
 /** Fastest model, used for the in-progress snapshots of simultaneous mode. */
 export const GROQ_FAST_CHAT_MODEL = 'llama-3.1-8b-instant'
 
 /**
- * Wish list for chat models, best first. Groq free projects do not all expose
- * the same set — `llama-3.3-70b-versatile` is disabled on some accounts — so
- * nothing here is required: whatever the key can actually see is ranked by this
- * list and the rest of its chat models come after.
+ * Wish list for chat models, best quality first. Groq free projects do not all
+ * expose the same set — `llama-3.3-70b-versatile` is disabled on some accounts —
+ * so nothing here is required: whatever the key can actually see is ranked by
+ * this list and the rest of its chat models come after. The small fast model
+ * sits near the bottom because it is the fallback, not the goal.
  */
 const PREFERRED_CHAT_MODELS = [
-  'llama-3.1-8b-instant',
   'llama-3.3-70b-versatile',
-  'meta-llama/llama-4-scout-17b-16e-instruct',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
   'qwen/qwen3-32b',
   'openai/gpt-oss-120b',
   'openai/gpt-oss-20b',
+  'llama-3.1-8b-instant',
   'gemma2-9b-it',
 ]
 const PREFERRED_STT_MODELS = ['whisper-large-v3-turbo', 'whisper-large-v3']
@@ -121,7 +127,7 @@ export interface Transcription {
 // (`language: vi` / `progress: final` / `transcript: …`) made small models —
 // and every reasoning model, whose tokens go to its thinking block — answer
 // with an empty message, which is what left the lens on `[원문]` Vietnamese.
-export const CHAT_SYSTEM = `You are a translator. Translate the given text accurately into natural, short spoken Korean (해요체) for smart glasses (or natural spoken Vietnamese if language is Korean). Output ONLY the translated sentence. Never answer with an empty message.`
+export const CHAT_SYSTEM = `You are a translator. Translate the given text accurately into natural, idiomatic, everyday spoken Korean (해요체) for smart glasses (or natural spoken Vietnamese if language is Korean). When the speech-to-text text has small typos or is a broken fragment, infer what the speaker most likely meant and translate that — do not render it word for word. Keep it to one short sentence. Output ONLY the translated sentence. Never answer with an empty message.`
 
 /** How the translation target is named in the user message. */
 export function translateInstruction(lang: 'vi' | 'ko'): string {
@@ -488,6 +494,9 @@ export async function translateText(
   let current = resolvedModels.get(`${keyId(apiKey)}|chat|${model}`) ?? model
   const tried = new Set<string>()
   let forceNext = force
+  // One other model is worth a try; after that a working free translation
+  // beats a fourth paid-tier call that may only hit the rate limit.
+  let usedAlternate = false
   // A model name this account cannot use must not reach the user: swap it for
   // one the account does offer and retry, then remember the swap.
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -506,9 +515,11 @@ export async function translateText(
         forceNext = true
         continue
       }
+      if (usedAlternate) break
       const next = await nextUsableChatModel(apiKey, fetchFn, tried)
       if (!next) break
       current = next
+      usedAlternate = true
       forceNext = true
     } catch (e) {
       if (!(e instanceof GroqError) || !e.modelMissing) throw e
@@ -720,7 +731,10 @@ export async function checkApiKey(apiKey: string, fetchFn: typeof fetch = fetch)
   // model the account really has instead of failing once on a blocked name.
   if (chat[0]) {
     rememberModel(apiKey, 'chat', GROQ_CHAT_MODEL, chat[0])
-    rememberModel(apiKey, 'chat', GROQ_FAST_CHAT_MODEL, chat[0])
+    // Snapshots stay on the fast model while the key offers it; only when it
+    // does not do they borrow the best model instead.
+    const fast = chat.includes(GROQ_FAST_CHAT_MODEL) ? GROQ_FAST_CHAT_MODEL : chat[0]
+    rememberModel(apiKey, 'chat', GROQ_FAST_CHAT_MODEL, fast)
   }
   if (stt[0]) rememberModel(apiKey, 'stt', GROQ_STT_MODEL, stt[0])
   const parts: string[] = []

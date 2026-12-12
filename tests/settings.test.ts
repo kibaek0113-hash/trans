@@ -55,7 +55,12 @@ describe('parseSettings', () => {
     expect(parseSettings(JSON.stringify({ groqChatModel: 'llama-3.3-70b-versatile' })).groqChatModel).toBe(
       DEFAULT_SETTINGS.groqChatModel,
     )
-    expect(DEFAULT_SETTINGS.groqChatModel).toBe('llama-3.1-8b-instant')
+    // 1.3.0 defaulted to the small fast model; a device that saved it moves to
+    // the better model this version ships instead of keeping 8b forever.
+    expect(parseSettings(JSON.stringify({ groqChatModel: 'llama-3.1-8b-instant' })).groqChatModel).toBe(
+      DEFAULT_SETTINGS.groqChatModel,
+    )
+    expect(DEFAULT_SETTINGS.groqChatModel).toBe('meta-llama/llama-4-maverick-17b-128e-instruct')
     // A model the user typed themselves is left alone.
     expect(parseSettings(JSON.stringify({ groqChatModel: 'openai/gpt-oss-20b' })).groqChatModel).toBe(
       'openai/gpt-oss-20b',

@@ -43,8 +43,12 @@ export interface Settings {
 
 export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
 
-/** Default translation model of older builds; blocked on some Groq projects. */
-const LEGACY_GROQ_CHAT_MODEL = 'llama-3.3-70b-versatile'
+/**
+ * Translation models older builds shipped as their default. A Groq project may
+ * block one of them, and a saved value that still equals one is that old
+ * default rather than a choice the wearer made, so it moves to the current one.
+ */
+const LEGACY_GROQ_CHAT_MODELS = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']
 
 export const DEFAULT_SETTINGS: Settings = {
   // Deepgram streams while the other person is still speaking, but it needs a
@@ -90,9 +94,11 @@ export function parseSettings(raw: string | null | undefined): Settings {
     if (typeof s.deepgramModel !== 'string' || !s.deepgramModel.trim()) s.deepgramModel = DEEPGRAM_MODEL
     if (typeof s.groqSttModel !== 'string' || !s.groqSttModel.trim()) s.groqSttModel = GROQ_STT_MODEL
     if (typeof s.groqChatModel !== 'string' || !s.groqChatModel.trim()) s.groqChatModel = GROQ_CHAT_MODEL
-    // The old build hard-coded this model and some Groq projects block it, so a
-    // saved value still equal to it is the old default, not a choice: move on.
-    if (s.groqChatModel === LEGACY_GROQ_CHAT_MODEL) s.groqChatModel = GROQ_CHAT_MODEL
+    // The old builds hard-coded this model and some Groq projects block it, so a
+    // saved value still equal to it is the old default, not a choice: move on to
+    // the current best model. 1.3.0's default (llama-3.1-8b-instant) is migrated
+    // the same way, so an existing install picks up the better translation.
+    if (LEGACY_GROQ_CHAT_MODELS.includes(s.groqChatModel)) s.groqChatModel = GROQ_CHAT_MODEL
     if (typeof s.geminiModel !== 'string' || !s.geminiModel.trim()) s.geminiModel = GEMINI_DEFAULT_MODEL
     // A Groq engine with an empty Groq key but a saved Gemini key would look
     // broken; fall back to the key the user actually has.

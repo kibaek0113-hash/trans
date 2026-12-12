@@ -139,6 +139,9 @@ describe('requests', () => {
       response_format?: unknown
     }
     expect(req.model).toBe(GROQ_CHAT_MODEL)
+    // The finished sentence asks the best free multilingual model, not 8b.
+    expect(GROQ_CHAT_MODEL).toBe('meta-llama/llama-4-maverick-17b-128e-instruct')
+    expect(GROQ_FAST_CHAT_MODEL).toBe('llama-3.1-8b-instant')
     // Groq validates JSON mode server-side and rejected small models' output.
     expect(req.response_format).toBeUndefined()
     expect(req.messages[0].content).toBe(CHAT_SYSTEM)
@@ -151,6 +154,10 @@ describe('requests', () => {
     // A metadata prompt (`language:` / `progress:` / `transcript:`) confused
     // small models into answering with nothing; the ask is now one plain line.
     expect(CHAT_SYSTEM).toMatch(/^You are a translator\. Translate the given text accurately/)
+    // Natural spoken Korean for the lens, with obvious STT slips read as meant.
+    expect(CHAT_SYSTEM).toContain('해요체')
+    expect(CHAT_SYSTEM).toContain('natural')
+    expect(CHAT_SYSTEM).toContain('typos')
     expect(req.messages[1].content).toBe('Translate to Korean (해요체):\nBao nhiêu tiền?')
     expect(req.messages[1].content).not.toContain('language: vi')
     expect(req.messages[1].content).not.toContain('progress:')
@@ -598,6 +605,23 @@ describe('checkApiKey', () => {
     expect(chatModels).toEqual(['meta-llama/llama-4-scout-17b-16e-instruct'])
   })
 
+  it('keeps snapshots on the fast model while the sentence gets the best one', async () => {
+    const used: string[] = []
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/models')) {
+        return models(['whisper-large-v3-turbo', 'llama-3.1-8b-instant', 'llama-3.3-70b-versatile'])
+      }
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      used.push((JSON.parse(String(init.body)) as { model: string }).model)
+      return chat('얼마예요?')
+    }) as unknown as typeof fetch
+
+    await checkApiKey('gsk_fast', fetchFn)
+    await translateUtterance(new Int16Array(800).fill(500), 'gsk_fast', {}, fetchFn)
+    await translateUtterance(new Int16Array(800).fill(500), 'gsk_fast', { partial: true }, fetchFn)
+    expect(used).toEqual(['llama-3.3-70b-versatile', GROQ_FAST_CHAT_MODEL])
+  })
+
   it('says so when the key sees no usable model', async () => {
     const fetchFn = (async () => models([])) as unknown as typeof fetch
     expect(await checkApiKey('gsk_empty', fetchFn)).toContain('쓸 수 있는 모델이 없습니다')
@@ -605,7 +629,7 @@ describe('checkApiKey', () => {
 })
 
 describe('model discovery', () => {
-  it('ranks chat models and drops speech, guard and embedding models', () => {
+  it('ranks chat models by quality and drops speech, guard and embedding models', () => {
     expect(
       rankChatModels([
         'whisper-large-v3-turbo',
@@ -615,7 +639,25 @@ describe('model discovery', () => {
         'meta-llama/llama-guard-4-12b',
         'openai/gpt-oss-20b',
       ]),
-    ).toEqual(['llama-3.1-8b-instant', 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b'])
+    ).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'])
+    // The best multilingual models come first, the small fast one last.
+    expect(
+      rankChatModels([
+        'llama-3.1-8b-instant',
+        'openai/gpt-oss-120b',
+        'qwen/qwen3-32b',
+        'meta-llama/llama-4-maverick-17b-128e-instruct',
+        'llama-3.3-70b-versatile',
+        'gemma2-9b-it',
+      ]),
+    ).toEqual([
+      'llama-3.3-70b-versatile',
+      'meta-llama/llama-4-maverick-17b-128e-instruct',
+      'qwen/qwen3-32b',
+      'openai/gpt-oss-120b',
+      'llama-3.1-8b-instant',
+      'gemma2-9b-it',
+    ])
     expect(rankChatModels(['openai/gpt-oss-120b'])).toEqual(['openai/gpt-oss-120b'])
     expect(rankChatModels([])).toEqual([])
   })
@@ -653,12 +695,13 @@ describe('model discovery', () => {
     expect(await translateText('Bao nhiêu tiền?', 'vi', 'gsk_swap', 'llama-3.3-70b-versatile', false, fetchFn)).toBe(
       '이거 얼마예요?',
     )
-    expect(chatModels).toEqual(['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'])
-    expect(cachedChatModel('gsk_swap', 'llama-3.3-70b-versatile')).toBe('llama-3.1-8b-instant')
+    // The swap takes the best model this key offers, not just the first name.
+    expect(chatModels).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-20b'])
+    expect(cachedChatModel('gsk_swap', 'llama-3.3-70b-versatile')).toBe('openai/gpt-oss-20b')
 
-    // The dead name is not tried again: the next sentence goes straight to 8b.
+    // The dead name is not tried again: the next sentence goes straight to it.
     await translateText('Bao nhiêu tiền?', 'vi', 'gsk_swap', 'llama-3.3-70b-versatile', false, fetchFn)
-    expect(chatModels).toEqual(['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'llama-3.1-8b-instant'])
+    expect(chatModels).toEqual(['llama-3.3-70b-versatile', 'openai/gpt-oss-20b', 'openai/gpt-oss-20b'])
     expect(listCalls).toBe(1)
   })
 
