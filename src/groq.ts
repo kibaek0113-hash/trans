@@ -116,22 +116,25 @@ export interface Transcription {
 // answer on its own server and rejects the whole call (HTTP 400,
 // `json_validate_failed`) when a small model's generation misses it, so no
 // `response_format` is sent at all and the sentence itself is the reply.
-export const CHAT_SYSTEM = `You are a live interpreter in the phone of a Korean traveler in Vietnam. You receive the transcript of ONE short utterance, spoken either by a Vietnamese person ("vi") or by the traveler ("ko"), plus a progress flag.
+//
+// The prompt is deliberately two short sentences. A longer metadata prompt
+// (`language: vi` / `progress: final` / `transcript: …`) made small models —
+// and every reasoning model, whose tokens go to its thinking block — answer
+// with an empty message, which is what left the lens on `[원문]` Vietnamese.
+export const CHAT_SYSTEM = `You are a translator. Translate the given text accurately into natural, short spoken Korean (해요체) for smart glasses (or natural spoken Vietnamese if language is Korean). Output ONLY the translated sentence. Never answer with an empty message.`
 
-Answer with ONLY the translated sentence in plain text: no JSON, no braces, no markdown, no quotes, no label, no explanation.
-
-- vi -> natural, short spoken Korean in 해요체 for a tiny glasses lens. At most about 12 words. Never add commentary, never romanize.
-- ko -> natural, short spoken Vietnamese with full diacritics, the way a Vietnamese person would actually say it.
-- The transcript may be cut off mid-sentence (progress: "partial"), colloquial, or heard through music, because it comes from a microphone in a noisy place or from a film soundtrack. Translate what is there; do not invent the rest.
-- Keep names, numbers, prices and times exactly; write numbers as digits.
-- The transcript was already checked to be Vietnamese (or Korean) speech. Always answer with a short translation, even of a fragment. Never answer with an empty message.`
+/** How the translation target is named in the user message. */
+export function translateInstruction(lang: 'vi' | 'ko'): string {
+  return lang === 'vi' ? 'Translate to Korean (해요체):' : 'Translate to Vietnamese:'
+}
 
 /**
  * Added on the retry when a valid transcript came back with an empty answer.
- * Small models skip short or colloquial fragments when told they may stay silent.
+ * Small models skip short or colloquial fragments when told they may stay silent,
+ * and a reasoning model can spend the whole budget on its thinking block.
  */
 export const CHAT_EMPTY_REMINDER =
-  'Your previous answer was empty. Translate the transcript above now: one short natural sentence in plain text. Never answer with an empty message.'
+  'Your previous answer was empty. Translate the text above now: one short natural sentence in plain text. Never answer with an empty message.'
 
 /** Added on the second try when Groq's own JSON validator rejected the first answer. */
 export const CHAT_PLAIN_REMINDER =
@@ -256,27 +259,36 @@ export function buildTranscriptionForm(wav: Uint8Array, model = GROQ_STT_MODEL):
   return form
 }
 
+/** Room for a reasoning block plus the sentence, on one short utterance. */
+export const MAX_CHAT_TOKENS = 1024
+
 /**
  * Request body for `/chat/completions`. It carries no `response_format`: the model
  * is told to answer with the bare sentence, so nothing can fail Groq's JSON
  * validator. `remind` adds the plain-text rule again for the retry after one of
  * those failures.
+ *
+ * `_partial` is kept for callers but no longer reaches the prompt: a short
+ * `progress:` metadata line was one of the things that made small models answer
+ * with nothing, and a cut-off transcript translates the same way either way.
  */
 export function buildChatRequest(
   original: string,
   lang: 'vi' | 'ko',
   model: string,
-  partial = false,
+  _partial = false,
   remind = false,
   force = false,
 ) {
   const messages = [
     { role: 'system', content: CHAT_SYSTEM },
-    { role: 'user', content: `language: ${lang}\nprogress: ${partial ? 'partial' : 'final'}\ntranscript: ${original}` },
+    { role: 'user', content: `${translateInstruction(lang)}\n${original}` },
   ]
   if (remind) messages.push({ role: 'system', content: CHAT_PLAIN_REMINDER })
   if (force) messages.push({ role: 'system', content: CHAT_EMPTY_REMINDER })
-  return { model, messages, temperature: 0, max_tokens: 200 }
+  // 200 tokens was not enough: a reasoning model (qwen3, gpt-oss) spends them
+  // inside its thinking block and `message.content` comes back empty.
+  return { model, messages, temperature: 0, max_tokens: MAX_CHAT_TOKENS }
 }
 
 /** Takes a `translation` field out of an answer that is JSON anyway, fenced or not. */
@@ -296,9 +308,23 @@ function translationFromJson(s: string): string | undefined {
   return undefined
 }
 
+/**
+ * Drops a reasoning model's thinking block. Left in, `<think>…</think>` would be
+ * shown on the lens as the translation; a truncated block leaves nothing.
+ */
+export function stripThinking(raw: string): string {
+  let s = raw.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, ' ')
+  // Cut off before it closed its block: only the thinking came back.
+  s = s.replace(/<think\b[^>]*>[\s\S]*$/i, ' ')
+  // Some models emit the closing tag only.
+  const closed = s.match(/^[\s\S]*<\/think\b[^>]*>/i)
+  if (closed) s = s.slice(closed[0].length)
+  return s
+}
+
 /** One sentence for the lens: no fences, no quotes, no label, no line breaks. */
 export function cleanAnswer(raw: string): string {
-  let s = raw.replace(/\r\n?/g, '\n').trim()
+  let s = stripThinking(raw.replace(/\r\n?/g, '\n')).trim()
   if (!s) return ''
   // ```json … ```, ``` … ```: the model wrapped its sentence anyway.
   const fence = s.match(/^```[a-zA-Z]*\s*\n?([\s\S]*?)\n?```$/)
@@ -461,20 +487,143 @@ export async function translateText(
 ): Promise<string> {
   let current = resolvedModels.get(`${keyId(apiKey)}|chat|${model}`) ?? model
   const tried = new Set<string>()
+  let forceNext = force
   // A model name this account cannot use must not reach the user: swap it for
   // one the account does offer and retry, then remember the swap.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     tried.add(current)
     try {
-      const out = await translateOnce(text, lang, apiKey, current, partial, fetchFn, force)
+      const out = await translateOnce(text, lang, apiKey, current, partial, fetchFn, forceNext)
       rememberModel(apiKey, 'chat', model, current)
-      return out
+      if (out) return out
+      // The model answered with nothing. A snapshot is dropped by the caller
+      // anyway, so only a finished sentence escalates: the same model once more
+      // with the empty-answer rule spelled out, then one other model this key
+      // offers, then a free public translation — and only after all of those
+      // does the caller fall back to `[원문]`.
+      if (partial) return ''
+      if (!forceNext) {
+        forceNext = true
+        continue
+      }
+      const next = await nextUsableChatModel(apiKey, fetchFn, tried)
+      if (!next) break
+      current = next
+      forceNext = true
     } catch (e) {
       if (!(e instanceof GroqError) || !e.modelMissing) throw e
       current = await nextChatModel(apiKey, fetchFn, tried)
+      forceNext = true
     }
   }
-  throw new GroqError('Groq 번역 모델을 바꿔도 계속 실패합니다. 잠시 뒤 다시 시도하세요.', false)
+  if (partial) return ''
+  return translateFree(text, lang, fetchFn)
+}
+
+/**
+ * Public translations, tried in order, only after Groq answered with nothing.
+ * Both are keyless GETs with a short timeout; any failure answers '' so the
+ * caller can still show the transcript itself.
+ */
+export async function translateFree(
+  text: string,
+  lang: 'vi' | 'ko',
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const fromGoogle = await translateWithGoogle(text, lang, fetchFn)
+  if (fromGoogle) return fromGoogle
+  return translateWithMyMemory(text, lang, fetchFn)
+}
+
+/**
+ * Another chat model the key offers, or '' when there is none left. A failure of
+ * the model list itself is not fatal here: the free translation still follows.
+ */
+async function nextUsableChatModel(
+  apiKey: string,
+  fetchFn: typeof fetch,
+  tried: Set<string>,
+): Promise<string> {
+  try {
+    const ranked = rankChatModels(await listModelIds(apiKey, fetchFn))
+    return ranked.find((m) => !tried.has(m)) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** Free public translation used only when Groq answered with nothing. */
+export const GOOGLE_TRANSLATE_URL = 'https://translate.googleapis.com/translate_a/single'
+export const MYMEMORY_URL = 'https://api.mymemory.translated.net/get'
+export const FREE_TRANSLATE_TIMEOUT_MS = 3000
+
+/** Runs one keyless GET with a hard timeout; '' on any refusal. */
+async function freeGet(url: string, fetchFn: typeof fetch): Promise<unknown> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : undefined
+  const timer = controller ? setTimeout(() => controller.abort(), FREE_TRANSLATE_TIMEOUT_MS) : undefined
+  try {
+    const res = await fetchFn(url, controller ? { signal: controller.signal } : {})
+    if (!res.ok) return null
+    return await res.json().catch(() => null)
+  } catch {
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * Google's `gtx` endpoint: no key, one GET, the answer as `[[["번역", …], …], …]`.
+ * A blocked network (Google answers 429 "Sorry…" to many datacenter IPs), a
+ * timeout or odd JSON all answer '' and the next free route is tried.
+ */
+export async function translateWithGoogle(
+  text: string,
+  lang: 'vi' | 'ko',
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const q = text.trim()
+  if (!q) return ''
+  const source = lang
+  const target = lang === 'vi' ? 'ko' : 'vi'
+  const url = `${GOOGLE_TRANSLATE_URL}?client=gtx&sl=${source}&tl=${target}&dt=t&q=${encodeURIComponent(q)}`
+  const json = await freeGet(url, fetchFn)
+  if (!Array.isArray(json) || !Array.isArray(json[0])) return ''
+  const pieces = (json[0] as unknown[])
+    .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+    .join('')
+  return cleanAnswer(pieces)
+}
+
+/**
+ * MyMemory answers `{ responseData: { translatedText } }`, keyless and CORS-open.
+ * It is the second free route because Google's gtx endpoint answers 429 to whole
+ * networks; an echoed query or its daily-quota notice is treated as no answer.
+ */
+export async function translateWithMyMemory(
+  text: string,
+  lang: 'vi' | 'ko',
+  fetchFn: typeof fetch = fetch,
+): Promise<string> {
+  const q = text.trim()
+  if (!q) return ''
+  const pair = lang === 'vi' ? 'vi|ko' : 'ko|vi'
+  const url = `${MYMEMORY_URL}?q=${encodeURIComponent(q)}&langpair=${encodeURIComponent(pair)}`
+  const json = (await freeGet(url, fetchFn)) as {
+    responseData?: { translatedText?: unknown }
+    responseStatus?: unknown
+    quotaFinished?: unknown
+  } | null
+  if (!json || typeof json !== 'object') return ''
+  if (json.quotaFinished) return ''
+  if (typeof json.responseStatus === 'number' && json.responseStatus !== 200) return ''
+  const raw = json.responseData?.translatedText
+  if (typeof raw !== 'string') return ''
+  const out = cleanAnswer(raw)
+  const low = out.toLowerCase()
+  // An echo, or MyMemory's own warning text, is not a translation.
+  if (!out || low === q.toLowerCase() || /my ?memory|available free translations/i.test(out)) return ''
+  return out
 }
 
 async function translateOnce(
@@ -541,7 +690,10 @@ export async function translateUtterance(
   if (language === 'ko' && !opts.allowKorean) return { language: 'ko', original, translation: '' }
   // Snapshots use the fastest model; the finished sentence gets the accurate one.
   const chatModel = opts.partial ? GROQ_FAST_CHAT_MODEL : (opts.chatModel ?? GROQ_CHAT_MODEL)
-  let translation = await translateText(
+  // translateText already reasks an empty answer (same model with the reminder,
+  // then one other model, then a free public translation), so a finished
+  // sentence only lands on `[원문]` when every route came back empty.
+  const translation = await translateText(
     original,
     language,
     apiKey,
@@ -549,17 +701,11 @@ export async function translateUtterance(
     opts.partial ?? false,
     fetchFn,
   )
-  if (language === 'vi' && !translation && !opts.partial) {
-    // A small model sometimes answers a valid Vietnamese transcript with
-    // nothing at all. Ask once more, plainly, instead of dropping a sentence the
-    // wearer is waiting to read.
-    translation = await translateText(original, language, apiKey, chatModel, false, fetchFn, true)
-  }
   if (language === 'vi' && !translation) {
     // Snapshots may pass empty (the stream skips them); a finished sentence may
     // not: show the transcript itself rather than letting the lens sit at "…".
     if (opts.partial) return { language, original, translation: '' }
-    translation = `[원문] ${original}`.slice(0, 160)
+    return { language, original, translation: `[원문] ${original}`.slice(0, 160) }
   }
   return { language, original, translation }
 }

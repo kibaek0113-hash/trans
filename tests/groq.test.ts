@@ -25,7 +25,10 @@ import {
   resetModelCache,
   suggestedChatModel,
   translateUtterance,
+  translateFree,
   translateText,
+  translateWithGoogle,
+  translateWithMyMemory,
   transcribeAudio,
 } from '../src/groq'
 import { engineKey, hasEngineKey, errorInfo, translateAudio, checkEngineKey } from '../src/engine'
@@ -139,14 +142,32 @@ describe('requests', () => {
     // Groq validates JSON mode server-side and rejected small models' output.
     expect(req.response_format).toBeUndefined()
     expect(req.messages[0].content).toBe(CHAT_SYSTEM)
-    expect(CHAT_SYSTEM).toContain('plain text')
+    expect(CHAT_SYSTEM).toContain('Output ONLY the translated sentence')
     expect(CHAT_SYSTEM).not.toContain('json_object')
     // An empty answer used to be allowed for anything that looked like noise or
     // a fragment, which is what left the lens on "번역 중…" during a film.
     expect(CHAT_SYSTEM).not.toContain('answer with nothing at all')
     expect(CHAT_SYSTEM.toLowerCase()).toContain('never answer with an empty message')
-    expect(req.messages[1].content).toContain('language: vi')
-    expect(req.messages[1].content).toContain('progress: final')
+    // A metadata prompt (`language:` / `progress:` / `transcript:`) confused
+    // small models into answering with nothing; the ask is now one plain line.
+    expect(CHAT_SYSTEM).toMatch(/^You are a translator\. Translate the given text accurately/)
+    expect(req.messages[1].content).toBe('Translate to Korean (해요체):\nBao nhiêu tiền?')
+    expect(req.messages[1].content).not.toContain('language: vi')
+    expect(req.messages[1].content).not.toContain('progress:')
+    expect(req.messages[1].content).not.toContain('transcript:')
+  })
+
+  it('asks for Vietnamese when the wearer spoke Korean', () => {
+    const req = buildChatRequest('얼마예요?', 'ko', GROQ_CHAT_MODEL) as {
+      messages: { role: string; content: string }[]
+    }
+    expect(req.messages[1].content).toBe('Translate to Vietnamese:\n얼마예요?')
+  })
+
+  it('leaves room for a reasoning block before the sentence', () => {
+    // 200 tokens ran out inside `<think>` on qwen3/gpt-oss and content came back "".
+    const req = buildChatRequest('Bao nhiêu tiền?', 'vi', GROQ_CHAT_MODEL) as { max_tokens: number }
+    expect(req.max_tokens).toBe(1024)
   })
 
   it('adds the plain-text reminder only on the retry', () => {
@@ -180,6 +201,18 @@ describe('requests', () => {
 
   it('leaves a sentence that merely contains braces alone', () => {
     expect(cleanAnswer('{phở} 한 그릇 얼마예요?')).toBe('{phở} 한 그릇 얼마예요?')
+  })
+
+  it('strips a reasoning model thinking block instead of showing it', () => {
+    expect(cleanAnswer('<think>người dùng hỏi giá</think>\n얼마예요?')).toBe('얼마예요?')
+    expect(cleanAnswer('<THINK>reason</THINK>얼마예요?')).toBe('얼마예요?')
+    expect(cleanAnswer('얼마예요?<think>done</think>')).toBe('얼마예요?')
+    // Only the closing tag, and a block cut off before it closed.
+    expect(cleanAnswer('why I chose this</think>얼마예요?')).toBe('얼마예요?')
+    expect(cleanAnswer('<think>thinking and then the budget ran out')).toBe('')
+    expect(
+      parseChat({ choices: [{ message: { content: '<think>a</think>\n이거 얼마예요?' } }] }),
+    ).toBe('이거 얼마예요?')
   })
 })
 
@@ -303,24 +336,132 @@ describe('an empty answer to a valid transcript', () => {
     })
   })
 
-  it('never drops the sentence: the transcript itself goes up when both tries are empty', async () => {
-    let chatCalls = 0
+  it('never drops the sentence: the transcript goes up when every route is empty', async () => {
+    const urls: string[] = []
+    const gtx = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
     const fetchFn = (async (url: string) => {
+      urls.push(url)
       if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Cái này bao nhiêu tiền?', language: 'vi' })
-      chatCalls++
+      if (url.endsWith('/models')) return models(['llama-3.1-8b-instant', 'openai/gpt-oss-20b'])
+      if (url.includes('translate.googleapis.com')) return gtx([[]])
       return chat('')
     }) as unknown as typeof fetch
 
     const r = await translateUtterance(pcm, 'k', {}, fetchFn)
-    expect(chatCalls).toBe(2)
     expect(r.language).toBe('vi')
-    expect(r.translation).toContain('Cái này bao nhiêu tiền?')
+    expect(r.translation).toBe('[원문] Cái này bao nhiêu tiền?')
+    // The same model with the reminder, a second model, then the public route.
+    expect(urls.filter((u) => u.endsWith('/chat/completions'))).toHaveLength(3)
+    expect(urls.some((u) => u.includes('translate.googleapis.com'))).toBe(true)
+  })
+
+  it('takes another chat model before giving up on Groq', async () => {
+    const chatModels: string[] = []
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      if (url.endsWith('/models')) return models(['llama-3.1-8b-instant', 'openai/gpt-oss-20b'])
+      if (url.includes('translate.googleapis.com')) throw new TypeError('blocked')
+      const model = (JSON.parse(String(init.body)) as { model: string }).model
+      chatModels.push(model)
+      // The reasoning model on this key answers with nothing at all.
+      return model === 'openai/gpt-oss-20b' ? chat('') : chat('이거 얼마예요?')
+    }) as unknown as typeof fetch
+
+    const out = await translateText('Bao nhiêu tiền?', 'vi', 'gsk_empty', 'openai/gpt-oss-20b', false, fetchFn)
+    expect(out).toBe('이거 얼마예요?')
+    expect(chatModels).toEqual(['openai/gpt-oss-20b', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'])
+  })
+
+  it('uses the free public translation before the Vietnamese original', async () => {
+    const seen: string[] = []
+    const fetchFn = (async (url: string) => {
+      seen.push(url)
+      if (url.includes('translate.googleapis.com')) {
+        // The shape Google's gtx endpoint really answers with.
+        return new Response(
+          JSON.stringify([[["이거 얼마예요?", 'Bao nhiêu tiền?', null, null, 1]], null, 'vi']),
+          { status: 200 },
+        )
+      }
+      if (url.endsWith('/models')) return models(['llama-3.1-8b-instant'])
+      return chat('')
+    }) as unknown as typeof fetch
+
+    const out = await translateText('Bao nhiêu tiền?', 'vi', 'gsk_gtx', GROQ_CHAT_MODEL, false, fetchFn)
+    expect(out).toBe('이거 얼마예요?')
+    const gtx = seen.find((u) => u.includes('translate.googleapis.com'))
+    expect(gtx).toContain('sl=vi')
+    expect(gtx).toContain('tl=ko')
+    expect(gtx).toContain(`q=${encodeURIComponent('Bao nhiêu tiền?')}`)
+  })
+
+  it('asks the public route the other way round for Korean speech', async () => {
+    let gtx = ''
+    const fetchFn = (async (url: string) => {
+      if (url.includes('translate.googleapis.com')) {
+        gtx = url
+        return new Response(JSON.stringify([[["Bao nhiêu tiền?", '얼마예요?']]]), { status: 200 })
+      }
+      return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), { status: 429 })
+    }) as unknown as typeof fetch
+
+    expect(await translateWithGoogle('얼마예요?', 'ko', fetchFn)).toBe('Bao nhiêu tiền?')
+    expect(gtx).toContain('sl=ko')
+    expect(gtx).toContain('tl=vi')
+  })
+
+  it('survives a blocked, erroring or garbled public route', async () => {
+    const refused = (async () => new Response('nope', { status: 403 })) as unknown as typeof fetch
+    expect(await translateWithGoogle('Bao nhiêu tiền?', 'vi', refused)).toBe('')
+    const offline = (async () => {
+      throw new TypeError('fetch failed')
+    }) as unknown as typeof fetch
+    expect(await translateWithGoogle('Bao nhiêu tiền?', 'vi', offline)).toBe('')
+    const garbled = (async () => new Response(JSON.stringify({ nothing: true }), { status: 200 })) as unknown as typeof fetch
+    expect(await translateWithGoogle('Bao nhiêu tiền?', 'vi', garbled)).toBe('')
+    expect(await translateWithGoogle('   ', 'vi', refused)).toBe('')
+  })
+
+  it('reads MyMemory when Google answers 429 for the whole network', async () => {
+    const seen: string[] = []
+    const fetchFn = (async (url: string) => {
+      seen.push(url)
+      if (url.includes('translate.googleapis.com')) {
+        return new Response('<html><title>Sorry...</title></html>', { status: 429 })
+      }
+      return new Response(
+        JSON.stringify({ responseData: { translatedText: '이거 얼마예요?' }, responseStatus: 200 }),
+        { status: 200 },
+      )
+    }) as unknown as typeof fetch
+
+    expect(await translateFree('Bao nhiêu tiền?', 'vi', fetchFn)).toBe('이거 얼마예요?')
+    const mm = seen.find((u) => u.includes('api.mymemory.translated.net'))
+    expect(mm).toContain(`q=${encodeURIComponent('Bao nhiêu tiền?')}`)
+    expect(mm).toContain(encodeURIComponent('vi|ko'))
+  })
+
+  it('treats a MyMemory echo, quota notice or quota flag as no answer', async () => {
+    const mm = (body: unknown) =>
+      (async (url: string) =>
+        url.includes('mymemory')
+          ? new Response(JSON.stringify(body), { status: 200 })
+          : new Response('', { status: 429 })) as unknown as typeof fetch
+
+    expect(await translateWithMyMemory('Bao nhiêu tiền?', 'vi', mm({ responseData: { translatedText: 'Bao nhiêu tiền?' } }))).toBe('')
+    expect(
+      await translateWithMyMemory('Bao nhiêu tiền?', 'vi', mm({ responseData: { translatedText: 'MYMEMORY WARNING: YOU USED ALL AVAILABLE FREE TRANSLATIONS FOR TODAY' } })),
+    ).toBe('')
+    expect(await translateWithMyMemory('Bao nhiêu tiền?', 'vi', mm({ responseData: { translatedText: 'x' }, quotaFinished: true }))).toBe('')
+    expect(await translateWithMyMemory('Bao nhiêu tiền?', 'vi', mm({ responseData: { translatedText: 'x' }, responseStatus: 403 }))).toBe('')
   })
 
   it('does not spend a second request on an empty snapshot', async () => {
     let chatCalls = 0
     const fetchFn = (async (url: string) => {
       if (url.endsWith('/audio/transcriptions')) return stt({ text: 'Bao nhiêu tiền?', language: 'vi' })
+      if (url.endsWith('/models')) return models(['llama-3.1-8b-instant', 'openai/gpt-oss-20b'])
+      if (url.includes('translate.googleapis.com')) throw new TypeError('should not be fetched')
       chatCalls++
       return chat('')
     }) as unknown as typeof fetch

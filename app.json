@@ -2,7 +2,7 @@
   "package_id": "com.gyeongmindamu.vnonlytrans",
   "edition": "202601",
   "name": "VN Only Trans",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
@@ -16,8 +16,8 @@
     },
     {
       "name": "network",
-      "desc": "Sends each utterance to Groq (Whisper + Llama) or Google Gemini for speech recognition and Vietnamese-Korean translation.",
-      "whitelist": ["https://api.groq.com", "https://generativelanguage.googleapis.com"]
+      "desc": "Sends each utterance to Groq (Whisper + Llama) or Google Gemini for speech recognition and Vietnamese-Korean translation, and to a keyless public translation (Google, then MyMemory) only when Groq answers with nothing.",
+      "whitelist": ["https://api.groq.com", "https://generativelanguage.googleapis.com", "https://translate.googleapis.com", "https://api.mymemory.translated.net"]
     }
   ],
   "supported_languages": ["en", "ko"]
