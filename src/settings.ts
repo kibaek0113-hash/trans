@@ -2,7 +2,7 @@ import { GEMINI_DEFAULT_MODEL } from './gemini'
 import { DEEPGRAM_MODEL } from './deepgram'
 import { GROQ_CHAT_MODEL, GROQ_STT_MODEL } from './groq'
 import { DEFAULT_TARGET_LANG, isLanguageCode } from './languages'
-import type { LensOrder } from './lens'
+import type { LensDensity, LensOrder } from './lens'
 import type { ListenScene, Sensitivity } from './vad'
 
 export type MicSource = 'glasses' | 'phone' | 'browser'
@@ -56,6 +56,21 @@ export interface Settings {
   ttsTarget: boolean
   /** Speaking rate for both voice-reading directions. */
   ttsRate: number
+  /**
+   * How much of the conversation the lens carries. `compact` (1.3.5 default)
+   * keeps the newest 4 lines so the field of view stays clean while walking;
+   * `full` keeps the 9 lines that fit.
+   */
+  lensDensity: LensDensity
+  /** 💬 Suggest two replies to the other person's sentence, with 한글 발음. */
+  showReplies: boolean
+  /** 💰 Append `(약 1.8만 원)` after a price in the translation. */
+  showKrw: boolean
+  /**
+   * Seconds of silence after which only the lens is blanked (0 = never). The
+   * phone keeps the whole conversation; this is for the wearer's field of view.
+   */
+  autoClearSec: number
 }
 
 export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
@@ -104,6 +119,12 @@ export const DEFAULT_SETTINGS: Settings = {
   ttsKo: false,
   ttsTarget: false,
   ttsRate: 1.05,
+  // 1.3.5: the wearer said the lens carried too much text at once, so the
+  // default is the short window and the 9-line log is the opt-in.
+  lensDensity: 'compact',
+  showReplies: false,
+  showKrw: true,
+  autoClearSec: 10,
 }
 
 export function parseSettings(raw: string | null | undefined): Settings {
@@ -169,6 +190,16 @@ export function parseSettings(raw: string | null | undefined): Settings {
     if (typeof s.ttsRate !== 'number' || !(s.ttsRate >= 0.5 && s.ttsRate <= 1.5)) {
       s.ttsRate = DEFAULT_SETTINGS.ttsRate
     }
+    // 1.3.5 display switches. An install that saved 1.3.4 settings has none of
+    // them and gets the defaults: a short lens, won conversion on, replies off.
+    s.lensDensity = s.lensDensity === 'full' ? 'full' : 'compact'
+    s.showReplies = s.showReplies === true
+    s.showKrw = s.showKrw !== false
+    const clear = s.autoClearSec
+    s.autoClearSec =
+      typeof clear === 'number' && Number.isFinite(clear) && clear >= 0 && clear <= 600
+        ? Math.round(clear)
+        : DEFAULT_SETTINGS.autoClearSec
     return s
   } catch {
     return { ...DEFAULT_SETTINGS }

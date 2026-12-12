@@ -10,6 +10,10 @@ import {
   GROQ_VISION_FALLBACK,
   GROQ_VISION_MODEL,
   VisionError,
+  VISION_DEDUPE_RULE,
+  VISION_MERGE_RULE,
+  VISION_PROMPT,
+  VISION_SKIP_KOREAN_RULE,
   buildGeminiVisionRequest,
   buildGroqVisionRequest,
   dataUrlParts,
@@ -253,5 +257,24 @@ describe('translatePhoto', () => {
     await expect(translatePhoto(DATA, settings({ groqKey: 'gsk_1' }), fetchFn)).rejects.toThrow(
       /인터넷 연결을 확인하세요/,
     )
+  })
+})
+
+describe('reading a sign the way a person reads it (1.3.5)', () => {
+  it('asks the model to merge wrapped lines, dedupe a repeated meaning and skip Korean', () => {
+    expect(VISION_PROMPT).toContain(VISION_MERGE_RULE)
+    expect(VISION_PROMPT).toContain(VISION_DEDUPE_RULE)
+    expect(VISION_PROMPT).toContain(VISION_SKIP_KOREAN_RULE)
+    // The exact sign that came back as four identical Korean lines in 1.3.4.
+    expect(VISION_PROMPT).toContain('KHÔNG HÚT THUỐC')
+    expect(VISION_PROMPT).toContain('객실 내 금연')
+    // A merged meaning is written once, one line per Korean line.
+    expect(VISION_PROMPT).toMatch(/Never write the same meaning twice/)
+    expect(VISION_PROMPT).toMatch(/one source line per Korean line/i)
+  })
+
+  it('keeps the menu format and the tiny-lens line limit', () => {
+    expect(VISION_PROMPT).toContain('음식 이름 — 가격')
+    expect(VISION_PROMPT).toContain('at most 8 lines')
   })
 })

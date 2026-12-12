@@ -43,6 +43,34 @@ describe('parseSettings', () => {
     expect(parseSettings(JSON.stringify({ listenScene: 'x' })).listenScene).toBe('conversation')
   })
 
+  it('keeps the 1.3.5 display defaults: short lens, won on, replies off, 10s clear', () => {
+    expect(DEFAULT_SETTINGS.lensDensity).toBe('compact')
+    expect(DEFAULT_SETTINGS.showKrw).toBe(true)
+    expect(DEFAULT_SETTINGS.showReplies).toBe(false)
+    expect(DEFAULT_SETTINGS.autoClearSec).toBe(10)
+
+    // Saved choices survive, including switching the clear off entirely.
+    const saved = parseSettings(
+      JSON.stringify({ lensDensity: 'full', showKrw: false, showReplies: true, autoClearSec: 0 }),
+    )
+    expect(saved.lensDensity).toBe('full')
+    expect(saved.showKrw).toBe(false)
+    expect(saved.showReplies).toBe(true)
+    expect(saved.autoClearSec).toBe(0)
+
+    // A 1.3.4 install has none of these keys: it gets the new defaults.
+    const legacy = parseSettings(JSON.stringify({ engine: 'groq', groqKey: 'gsk_1' }))
+    expect(legacy.lensDensity).toBe('compact')
+    expect(legacy.showKrw).toBe(true)
+    expect(legacy.autoClearSec).toBe(10)
+
+    // Broken or hostile values fall back rather than break the screen.
+    expect(parseSettings(JSON.stringify({ lensDensity: 'x' })).lensDensity).toBe('compact')
+    expect(parseSettings(JSON.stringify({ autoClearSec: -3 })).autoClearSec).toBe(10)
+    expect(parseSettings(JSON.stringify({ autoClearSec: 'soon' })).autoClearSec).toBe(10)
+    expect(parseSettings(JSON.stringify({ autoClearSec: 25.6 })).autoClearSec).toBe(26)
+  })
+
   it('starts voice reading switched off, on the phone TTS voices', () => {
     expect(DEFAULT_SETTINGS.ttsKo).toBe(false)
     expect(DEFAULT_SETTINGS.ttsTarget).toBe(false)

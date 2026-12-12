@@ -6,11 +6,16 @@
 // “상대 말 → 한국어”, “내 말 → 독일어”, “독일어 소리 테스트”.
 
 import type { Engine, MicSource, Mode, Settings } from './settings'
-import type { LensOrder } from './lens'
+import type { LensDensity, LensOrder } from './lens'
 import type { ListenScene } from './vad'
 import type { Utterance } from './transcript'
 import { hasVoice, speechAvailable, type TtsLang } from './tts'
 import { photoToDataUrl } from './photo'
+import type { ReplySuggestion } from './replies'
+import { cameraErrorKind, cameraHelpText, capturePhoto, openCamera, stopCamera, CameraError } from './camera'
+import { annotateKrw, rateNote } from './currency'
+import { copyText } from './clipboard'
+import { transcriptText } from './summary'
 import {
   LANGUAGE_GROUPS,
   bcp47For,
@@ -41,6 +46,12 @@ export interface UiHandlers {
   onClear: () => void
   onSpeak: () => void
   onCheckKey: (key: string, engine: Engine, model: string) => void
+  /** Display switches (replies, won, lens density, auto-clear): repaint only. */
+  onDisplay: (s: Settings) => void
+  /** 📝 요약: asks the engine for a short summary of the conversation. */
+  onSummary: () => void
+  /** Puts the last summary back on the lens. */
+  onSummaryLens: () => void
 }
 
 /** What each direction does, named with the language the wearer picked. */
@@ -81,6 +92,8 @@ const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as
 let handlers: UiHandlers
 let current: Settings
 let latestVi = ''
+/** The last list drawn in the conversation card (복사 · 요약 read it). */
+let latestList: Utterance[] = []
 let micActive = false
 /** Re-runs the voice check when the language or the installed voices change. */
 let ttsVoiceCheck: (() => void) | null = null
@@ -88,6 +101,7 @@ let ttsVoiceCheck: (() => void) | null = null
 export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): void {
   handlers = h
   current = settings
+  latestList = []
 
   const micSel = $<HTMLSelectElement>('#set-mic')
   if (!isReal) {
@@ -102,10 +116,14 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   setScene(settings.listenScene)
   showEngineFields(settings.engine)
   setTarget(settings.targetLang)
+  setDisplayOptions(settings)
 
   $('#pause-btn').addEventListener('click', () => handlers.onTogglePause())
   $('#clear-btn').addEventListener('click', () => handlers.onClear())
   $('#speak-btn').addEventListener('click', () => handlers.onSpeak())
+  $('#summary-btn').addEventListener('click', () => handlers.onSummary())
+  $('#copy-btn').addEventListener('click', () => void copyConversation())
+  $('#summary-lens-btn').addEventListener('click', () => handlers.onSummaryLens())
   $('#big-btn').addEventListener('click', () => openBig())
   $('#big-view').addEventListener('click', () => ($('#big-view').hidden = true))
   $('#mode-vn').addEventListener('click', () => chooseMode('vnOnly'))
@@ -129,10 +147,21 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   // The second test button speaks the selected language, whatever it is.
   $('#tts-test-vi').addEventListener('click', () => handlers.onTtsTest(testedTarget()))
 
-  // Two routes on purpose: the camera activity restarts some Android WebViews on
-  // the way back (the page, and with it the chosen file, is gone), while picking
-  // from the album never leaves the WebView.
-  wirePhotoInput('#photo-btn', '#photo-input')
+  // 1.3.5 display switches: they change what is drawn, never the connection.
+  $<HTMLInputElement>('#set-replies').addEventListener('change', () => chooseDisplay())
+  $<HTMLInputElement>('#set-krw').addEventListener('change', () => chooseDisplay())
+  $<HTMLInputElement>('#set-autoclear').addEventListener('change', () => chooseDisplay())
+  $('#density-compact').addEventListener('click', () => chooseDensity('compact'))
+  $('#density-full').addEventListener('click', () => chooseDensity('full'))
+
+  // Two camera routes on purpose. 1.3.5: 📷 opens a camera preview *inside* this
+  // page (getUserMedia), because the device camera app restarts some Android
+  // WebViews on the way back and the photo is lost; 🖼️ 앨범 never leaves the
+  // WebView at all. The device camera app stays reachable from inside the box.
+  $('#photo-btn').addEventListener('click', () => void openLiveCamera())
+  $('#camera-shot').addEventListener('click', () => shootPhoto())
+  $('#camera-close').addEventListener('click', () => closeLiveCamera())
+  wirePhotoInput('#camera-device', '#photo-input')
   wirePhotoInput('#album-btn', '#album-input')
 
   document.querySelectorAll<HTMLButtonElement>('.key-toggle').forEach((btn) =>
@@ -225,7 +254,10 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
 function wirePhotoInput(buttonSel: string, inputSel: string): void {
   const input = $<HTMLInputElement>(inputSel)
   if (!input) return
-  $(buttonSel).addEventListener('click', () => input.click())
+  $(buttonSel).addEventListener('click', () => {
+    closeLiveCamera()
+    input.click()
+  })
   input.addEventListener('change', () => {
     const file = input.files?.[0]
     input.value = ''
@@ -240,6 +272,82 @@ function wirePhotoInput(buttonSel: string, inputSel: string): void {
         showPhotoError(message)
       })
   })
+}
+
+// ── In-page camera (1.3.5) ────────────────────────────────────────────────
+// The preview, the shutter and the JPEG all stay in this WebView: the device
+// camera app (input capture) can restart an Android WebView on the way back and
+// take the chosen photo with it. See camera.ts for the failure texts.
+let cameraStream: MediaStream | null = null
+
+function cameraEls() {
+  return {
+    box: $<HTMLElement>('#camera-box'),
+    video: $<HTMLVideoElement>('#camera-video'),
+    note: $<HTMLElement>('#camera-note'),
+  }
+}
+
+async function openLiveCamera(): Promise<void> {
+  clearPhotoError()
+  const { box, video, note } = cameraEls()
+  // No getUserMedia at all (an older host, or an http page): say so once, in the
+  // photo card, and name the route that does work.
+  const devices = (typeof navigator === 'undefined' ? undefined : navigator.mediaDevices) as
+    | MediaDevices
+    | undefined
+  if (!devices || typeof devices.getUserMedia !== 'function') {
+    setPhotoStatus('앨범에서 고르기', 'error')
+    showPhotoError(cameraHelpText('unsupported'))
+    return
+  }
+  box.hidden = false
+  note.dataset.kind = 'busy'
+  note.textContent = '카메라를 여는 중…'
+  try {
+    cameraStream = await openCamera(devices)
+    video.srcObject = cameraStream
+    video.muted = true
+    await video.play?.()
+    note.dataset.kind = 'ok'
+    note.textContent = '찍을 글자가 화면에 꼭 차게 맞춘 뒤 📸 버튼을 누르세요.'
+  } catch (e) {
+    closeLiveCamera()
+    const kind = cameraErrorKind(e)
+    setPhotoStatus('카메라를 열지 못했습니다', 'error')
+    showPhotoError(cameraHelpText(kind))
+  }
+}
+
+/** One frame → JPEG data URL → the same vision request a picked photo takes. */
+function shootPhoto(): void {
+  const { video, note } = cameraEls()
+  try {
+    const canvas = document.createElement('canvas')
+    const dataUrl = capturePhoto(video, canvas)
+    closeLiveCamera()
+    setPhotoStatus('번역 중…', 'busy')
+    handlers.onPhoto(dataUrl)
+  } catch (e) {
+    note.dataset.kind = 'error'
+    note.textContent = cameraHelpText(e instanceof CameraError ? e.kind : 'unknown')
+  }
+}
+
+function closeLiveCamera(): void {
+  stopCamera(cameraStream)
+  cameraStream = null
+  const box = document.getElementById('camera-box')
+  if (!box) return
+  const video = document.getElementById('camera-video') as HTMLVideoElement | null
+  if (video) {
+    try {
+      video.srcObject = null
+    } catch {
+      /* a host that already dropped the stream */
+    }
+  }
+  box.hidden = true
 }
 
 /** The language the voice test speaks right now (auto falls back to English). */
@@ -339,8 +447,9 @@ export function setTarget(code: string): void {
   const show = document.getElementById('show-vi')
   if (show) show.lang = isAuto(code) ? '' : bcp47For(code)
   $('#mode-desc').textContent = modeDesc(current.mode, code)
-  $('#photo-note').textContent = `${isAuto(code) ? '외국어' : name} 메뉴·간판·라벨·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 사진은 기기에서 줄여서 바로 번역합니다. 카메라에서 돌아왔을 때 화면이 초기화되면 “앨범에서 고르기”를 쓰세요.`
+  $('#photo-note').textContent = `${isAuto(code) ? '외국어' : name} 메뉴·간판·라벨·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 📷 바로 찍으면 이 화면 안에서 찍어 바로 번역합니다. 카메라가 열리지 않으면 “🖼️ 앨범에서 고르기”를 쓰세요.`
   setLensOptions(current)
+  setDisplayOptions(current)
   ttsVoiceCheck?.()
 }
 
@@ -370,10 +479,109 @@ export function setTtsOptions(s: Settings): void {
   $<HTMLInputElement>('#set-tts-rate').value = String(s.ttsRate)
 }
 
+/**
+ * 1.3.5 display switches — replies, won conversion, the 10-second lens clear and
+ * the lens density. They change only what is drawn, so nothing reconnects.
+ */
+function chooseDisplay(): void {
+  const autoOn = $<HTMLInputElement>('#set-autoclear').checked
+  current = {
+    ...current,
+    showReplies: $<HTMLInputElement>('#set-replies').checked,
+    showKrw: $<HTMLInputElement>('#set-krw').checked,
+    autoClearSec: autoOn ? (current.autoClearSec > 0 ? current.autoClearSec : 10) : 0,
+  }
+  setDisplayOptions(current)
+  handlers.onDisplay(current)
+}
+
+function chooseDensity(density: LensDensity): void {
+  if (current.lensDensity === density) return
+  current = { ...current, lensDensity: density }
+  setDisplayOptions(current)
+  setLensOptions(current)
+  handlers.onDisplay(current)
+}
+
+/** Reflects the display switches and the lens density toggle. */
+export function setDisplayOptions(s: Settings): void {
+  // Kept on `current` too: the photo card and the bubbles read it when they draw.
+  current = {
+    ...current,
+    showReplies: s.showReplies,
+    showKrw: s.showKrw,
+    autoClearSec: s.autoClearSec,
+    lensDensity: s.lensDensity,
+  }
+  $<HTMLInputElement>('#set-replies').checked = s.showReplies
+  $<HTMLInputElement>('#set-krw').checked = s.showKrw
+  $<HTMLInputElement>('#set-autoclear').checked = s.autoClearSec > 0
+  $('#density-compact').setAttribute('aria-selected', String(s.lensDensity !== 'full'))
+  $('#density-full').setAttribute('aria-selected', String(s.lensDensity === 'full'))
+  const name = isAuto(s.targetLang) ? '상대 언어' : languageName(s.targetLang)
+  $('#density-note').textContent =
+    s.lensDensity === 'full'
+      ? `안경에 9줄까지 남깁니다. 앞에 한 말까지 함께 보입니다.${s.showReplies ? ' 추천 답장 줄도 함께 나옵니다.' : ''}`
+      : `안경에 최근 4줄만 나옵니다. 두 줄 자막이면 ${name} 최근 1~2문장만 보여, 걷다가도 한눈에 들어옵니다.`
+  $('#krw-note').textContent = s.showKrw ? rateNote() : '가격 옆에 원화를 붙이지 않습니다.'
+  $('#reply-help').textContent = s.showReplies
+    ? `${name}로 짧은 답장 2개를 만들어 그 말풍선 아래에 한글 발음과 뜻과 함께 보여줍니다. 요청은 키가 저장된 Groq(또는 Gemini)로 한 번 갑니다.`
+    : `상대가 한 말 아래에 ${name}로 “이렇게 답해 보라”는 짧은 답장 2개를 한글 발음·뜻과 함께 띄웁니다. 그 문장을 보낼 때만 요청합니다.`
+}
+
+/** Runs after 복사: the clipboard is not always available in a WebView. */
+async function copyConversation(): Promise<void> {
+  const text = transcriptText(latestList)
+  if (!text.trim()) {
+    flash('#copy-note', '복사할 대화가 없습니다.')
+    return
+  }
+  const ok = await copyText(text)
+  flash('#copy-note', ok ? '대화를 복사했습니다. 붙여넣기 하세요.' : '복사하지 못했습니다. 화면을 길게 눌러 복사하세요.')
+}
+
+/** 📝 요약 in progress: the button says so and cannot be pressed twice. */
+export function setSummaryBusy(busy: boolean): void {
+  const btn = $<HTMLButtonElement>('#summary-btn')
+  btn.disabled = busy
+  btn.textContent = busy ? '요약 중…' : '📝 요약'
+}
+
+/** The summary card: at most six short Korean lines. */
+export function showSummary(lines: string[]): void {
+  setSummaryBusy(false)
+  const card = $('#summary-card')
+  const text = $('#summary-text')
+  card.hidden = false
+  text.dataset.kind = lines.length ? 'ok' : 'error'
+  text.textContent = lines.length ? lines.join('\n') : '정리할 내용이 없습니다.'
+  $<HTMLButtonElement>('#summary-lens-btn').disabled = !lines.length
+}
+
+export function showSummaryError(message: string): void {
+  setSummaryBusy(false)
+  const card = $('#summary-card')
+  card.hidden = false
+  const text = $('#summary-text')
+  text.dataset.kind = 'error'
+  text.textContent = message
+  $<HTMLButtonElement>('#summary-lens-btn').disabled = true
+}
+
+/** Why a reply request failed, in the 대화 card (never silent). */
+export function showReplyNote(message: string, kind: 'ok' | 'error' = 'error'): void {
+  const el = $('#reply-note')
+  el.textContent = message
+  el.dataset.kind = kind
+  el.hidden = !message
+}
+
 /** Reflects the lens switches in the “안경 자막 순서” card. */
 export function setLensOptions(s: Settings): void {
   $<HTMLInputElement>('#set-bilingual').checked = s.bilingualLens
   $<HTMLInputElement>('#set-mine').checked = s.showMineOnLens
+  $('#density-compact').setAttribute('aria-selected', String(s.lensDensity !== 'full'))
+  $('#density-full').setAttribute('aria-selected', String(s.lensDensity === 'full'))
   $('#order-vi-ko').setAttribute('aria-selected', String(s.lensOrder !== 'ko-vi'))
   $('#order-ko-vi').setAttribute('aria-selected', String(s.lensOrder === 'ko-vi'))
   $('#order-seg').dataset.off = String(!s.bilingualLens)
@@ -508,7 +716,8 @@ export function setPhotoStatus(text: string, kind: 'idle' | 'busy' | 'ok' | 'err
 export function showPhotoResult(source: string, korean: string): void {
   clearPhotoError()
   $('#photo-result').hidden = false
-  $('#photo-ko').textContent = korean
+  // 💰 A menu price is the first thing a traveler converts in their head.
+  $('#photo-ko').textContent = current?.showKrw === false ? korean : annotateKrw(korean)
   const vi = $('#photo-vi')
   vi.textContent = source
   // The phone draws every script; the tag only picks the right-looking font.
@@ -558,7 +767,7 @@ function openBig() {
   $('#big-view').hidden = false
 }
 
-function bubble(u: Utterance): HTMLElement {
+function bubble(u: Utterance, settings: Settings): HTMLElement {
   const el = document.createElement('div')
   const side = u.lang === 'ko' ? 'me' : u.lang === 'other' ? 'ignored' : 'them'
   el.className = `bubble ${side}${u.live ? ' live' : ''}`
@@ -578,20 +787,53 @@ function bubble(u: Utterance): HTMLElement {
     main.textContent = u.original || '(소리만 있음)'
     sub.textContent = '안경에 띄우지 않음'
   } else {
-    main.textContent = u.translation || '…'
+    // 💰 “35만 동 (약 1.8만 원)” — the won figure is only in the Korean line the
+    // wearer reads, and the original stays exactly as the person said it.
+    const ko = u.translation || ''
+    main.textContent = ko ? (settings.showKrw ? annotateKrw(ko) : ko) : '…'
     sub.textContent = u.original
     sub.lang = bcp47For(u.lang)
   }
   el.append(who, main, sub)
+  if (settings.showReplies && !u.live && u.replies?.length) el.append(repliesBlock(u.replies))
   return el
+}
+
+/** 💬 Two short replies under the bubble: what to say, how to say it, meaning. */
+function repliesBlock(replies: ReplySuggestion[]): HTMLElement {
+  const box = document.createElement('div')
+  box.className = 'replies'
+  for (const r of replies) {
+    const row = document.createElement('div')
+    row.className = 'reply'
+    const text = document.createElement('div')
+    text.className = 'reply-text'
+    text.textContent = r.text
+    row.append(text)
+    if (r.pron) {
+      const pron = document.createElement('div')
+      pron.className = 'reply-pron'
+      pron.textContent = r.pron
+      row.append(pron)
+    }
+    if (r.meaning) {
+      const meaning = document.createElement('div')
+      meaning.className = 'reply-meaning'
+      meaning.textContent = r.meaning
+      row.append(meaning)
+    }
+    box.append(row)
+  }
+  return box
 }
 
 export function renderConversation(list: Utterance[], settings: Settings): void {
   const log = $('#log')
   const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80
+  latestList = list
 
   const frag = document.createDocumentFragment()
-  for (const u of list.slice(-60)) frag.append(bubble(u))
+  for (const u of list.slice(-60)) frag.append(bubble(u, settings))
   if (!frag.childNodes.length) {
     const empty = document.createElement('p')
     empty.className = 'empty'

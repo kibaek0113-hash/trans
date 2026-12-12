@@ -14,7 +14,9 @@ import { bodyGeometry, connectGlasses } from './glasses'
 import type { GeminiResult } from './gemini'
 import { koreanTarget, suggestedChatModel } from './groq'
 import { isAuto } from './languages'
-import { renderLens } from './lens'
+import { lensMaxLines, renderLens } from './lens'
+import { suggestReplies } from './replies'
+import { summarizeConversation, transcriptText } from './summary'
 import { SETTINGS_KEY, parseSettings, type Mode, type MicSource, type Settings } from './settings'
 import type { ListenScene } from './vad'
 import { speak, stopSpeaking, testSpeak } from './tts'
@@ -30,10 +32,14 @@ import {
   setPauseButton,
   setPhotoStatus,
   setStatus,
+  setSummaryBusy,
   showGroqChatModel,
   showKeyCheck,
   showPhotoError,
   showPhotoResult,
+  showReplyNote,
+  showSummary,
+  showSummaryError,
   showTtsTest,
 } from './ui'
 import { pcmToInt16, rms } from './vad'
@@ -106,21 +112,90 @@ async function renderNow() {
   const list = transcript.view()
   renderConversation(list, settings)
   // The lens draws Korean, plus the original when its script is on the lens
-  // font (see lens.ts).
+  // font (see lens.ts). 1.3.5: the density switch decides how many lines the
+  // lens gets — the short window is the default, because too much text at once
+  // was the wearer's complaint.
   const body =
     renderLens(list, {
       maxWidth: geo.maxWidth,
-      maxLines: geo.maxLines,
+      maxLines: lensMaxLines(settings.lensDensity, geo.maxLines),
       showMine: settings.showMineOnLens,
       bilingual: settings.bilingualLens,
       order: settings.lensOrder,
       targetLang: settings.targetLang,
+      reply: settings.showReplies ? latestReply() : null,
       measure: getTextWidth,
     }) || DEFAULT_BODY
   if (body !== lensBody) {
     lensBody = body
     await glasses.setBody(body)
   }
+  noteLensText(body)
+}
+
+/** 💬 The newest suggested reply, for the optional one-line lens hint. */
+function latestReply(): { text: string; pron: string } | null {
+  const list = transcript.view()
+  for (let i = list.length - 1; i >= 0; i--) {
+    const u = list[i]
+    if (u.lang === 'ko' || u.lang === 'other') continue
+    return u.replies?.[0] ?? null
+  }
+  return null
+}
+
+// ── Lens auto-clear (1.3.5) ─────────────────────────────────────────────────
+// "시간이 지나도 자막이 계속 떠 있어": the last subtitle used to sit in the
+// wearer's field of view forever. After `autoClearSec` of no new text, only the
+// lens is blanked — the phone keeps the whole conversation, untouched.
+//
+// It never blanks while a sentence is still being spoken, and a photo translation
+// gets a longer grace (a menu is read, not glanced at).
+const PHOTO_LENS_GRACE_MS = 30_000
+let lensTimer: ReturnType<typeof setTimeout> | null = null
+let lensCleared = false
+let photoShownAt = 0
+
+function clearLensTimer(): void {
+  if (!lensTimer) return
+  clearTimeout(lensTimer)
+  lensTimer = null
+}
+
+/** Called after every lens draw: the silence clock starts again. */
+function noteLensText(body: string): void {
+  clearLensTimer()
+  const restored = lensCleared && !!body.trim() && body !== DEFAULT_BODY
+  lensCleared = false
+  if (restored && stream && !paused) showLive()
+  const sec = settings.autoClearSec
+  if (!(sec > 0)) return
+  if (!body.trim() || body === DEFAULT_BODY) return
+  lensTimer = setTimeout(() => void autoClearLens(), sec * 1000)
+  // A pending timer must not hold a test run (or a closing app) open.
+  ;(lensTimer as unknown as { unref?: () => void }).unref?.()
+}
+
+async function autoClearLens(): Promise<void> {
+  lensTimer = null
+  const sec = settings.autoClearSec
+  if (!(sec > 0)) return
+  const list = transcript.view()
+  // Still being spoken: the next finished line will re-arm the clock itself.
+  if (list.some((u) => u.live)) {
+    noteLensText(lensBody)
+    return
+  }
+  // A photo translation is on the lens: keep it long enough to read.
+  if (photoShownAt && Date.now() - photoShownAt < Math.max(sec * 1000, PHOTO_LENS_GRACE_MS)) {
+    noteLensText(lensBody)
+    return
+  }
+  if (!lensBody.trim()) return
+  lensBody = ''
+  lensCleared = true
+  await glasses.setBody('')
+  await showLensStatus('○ 대기 · 말하면 다시 나옵니다')
 }
 
 // ── Status text ─────────────────────────────────────────────────────────────
@@ -165,8 +240,15 @@ function onStreamStatus(s: 'live' | 'error' | 'closed', detail?: string) {
 // ── Results ─────────────────────────────────────────────────────────────────
 function onResult(r: GeminiResult, key: string) {
   const u = transcript.commit(key, r.language, r.original, r.translation)
+  // Real speech starts again: a photo translation no longer holds the lens.
+  photoShownAt = 0
   scheduleRender()
   if (!u) return
+
+  // 💬 Ask for two replies to this sentence while the wearer is reading it.
+  if (settings.showReplies && !paused && u.lang !== 'ko' && u.lang !== 'other' && u.translation) {
+    void loadReplies(u.id)
+  }
 
   // Only finished lines are read aloud (interim previews never are). Each side
   // is read in the language of the person who needs to hear it.
@@ -175,6 +257,42 @@ function onResult(r: GeminiResult, key: string) {
     speak(u.translation, 'ko', settings.ttsRate)
   } else if (u.lang === 'ko' && settings.ttsTarget) {
     speak(u.translation, spokenTarget(), settings.ttsRate)
+  }
+}
+
+/** Loads the two suggested replies for one finished sentence. */
+let replySeq = 0
+
+async function loadReplies(id: number): Promise<void> {
+  if (!settings.groqKey.trim() && !settings.geminiKey.trim()) {
+    showReplyNote('추천 답장은 Groq 또는 Gemini 키가 있어야 만들 수 있습니다.', 'error')
+    return
+  }
+  const u = transcript.view().find((e) => e.id === id)
+  if (!u) return
+  const seq = ++replySeq
+  try {
+    const list = await suggestReplies({
+      original: u.original,
+      korean: u.translation,
+      targetLang: settings.targetLang,
+      groqKey: settings.groqKey,
+      groqModel: settings.groqChatModel,
+      geminiKey: settings.geminiKey,
+      geminiModel: settings.geminiModel,
+    })
+    // A newer sentence asked after this one: its replies are the useful ones.
+    if (seq !== replySeq) return
+    if (!list.length) {
+      showReplyNote('추천 답장을 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요.', 'error')
+      return
+    }
+    showReplyNote('')
+    transcript.setReplies(id, list)
+    scheduleRender()
+  } catch (e) {
+    if (seq !== replySeq) return
+    showReplyNote(errorInfo(e).message, 'error')
   }
 }
 
@@ -296,6 +414,9 @@ async function togglePause() {
   if (paused) {
     stopSpeaking()
     await stopMic()
+    clearLensTimer()
+    lensBody = ''
+    await glasses.setBody('')
     setStatus('paused', '일시정지됨')
     await showLensStatus('일시정지 · 탭하면 다시 시작')
   } else {
@@ -400,6 +521,48 @@ setInterval(() => {
   }
 }, 1000)
 
+// ── Conversation summary (1.3.5) ────────────────────────────────────────────
+// 📝 요약: key points, prices, times and agreements, in at most six Korean lines.
+let lastSummary: string[] = []
+
+function summarizeNow(): void {
+  const history = transcriptText(transcript.view())
+  if (!history.trim()) {
+    lastSummary = []
+    showSummary([])
+    return
+  }
+  if (!settings.groqKey.trim() && !settings.geminiKey.trim()) {
+    showSummaryError('요약은 Groq 또는 Gemini 키가 있어야 만들 수 있습니다. 아래 설정에서 무료 키를 넣어 주세요.')
+    return
+  }
+  setSummaryBusy(true)
+  summarizeConversation(history, {
+    groqKey: settings.groqKey,
+    groqModel: settings.groqChatModel,
+    geminiKey: settings.geminiKey,
+    geminiModel: settings.geminiModel,
+  })
+    .then((lines) => {
+      lastSummary = lines
+      showSummary(lines)
+    })
+    .catch((e: unknown) => {
+      lastSummary = []
+      showSummaryError(errorInfo(e).message)
+    })
+}
+
+/** Puts the summary itself on the lens, within the chosen line window. */
+function showSummaryOnLens(): void {
+  if (!lastSummary.length) return
+  const body = lastSummary.slice(0, lensMaxLines(settings.lensDensity, geo.maxLines)).join('\n')
+  lensBody = body
+  void glasses.setBody(body)
+  void showLensStatus('요약 · 탭하면 대화로')
+  noteLensText(body)
+}
+
 // ── Wiring ──────────────────────────────────────────────────────────────────
 glasses.onInput((input) => {
   if (input === 'tap') void togglePause()
@@ -408,6 +571,7 @@ glasses.onInput((input) => {
 
 async function shutdown() {
   stopSpeaking()
+  clearLensTimer()
   stream?.close()
   stream = null
   await stopMic()
@@ -461,6 +625,8 @@ mountUi(settings, glasses.isReal, {
         // photo card under the button keeps the Vietnamese for reference.
         transcript.add(settings.targetLang === 'auto' ? 'auto' : settings.targetLang, '', r.korean)
         showPhotoResult(r.source, r.korean)
+        // A menu is read, not glanced at: the auto-clear gets its longer grace.
+        photoShownAt = Date.now()
         setPhotoStatus(`${r.provider === 'groq' ? 'Groq' : 'Gemini'} · 완료`, 'ok')
         scheduleRender()
       })
@@ -476,8 +642,20 @@ mountUi(settings, glasses.isReal, {
   onTogglePause: () => void togglePause(),
   onClear: () => {
     transcript.clear()
+    clearLensTimer()
     void renderNow()
   },
+  onDisplay: (next) => {
+    // 1.3.5 display switches: density, replies, won conversion, auto-clear. The
+    // connection is unaffected, so this is only a save and a redraw.
+    settings = next
+    persist(settings)
+    lensBody = ''
+    void renderNow()
+    if (stream && !paused) showLive()
+  },
+  onSummary: () => summarizeNow(),
+  onSummaryLens: () => showSummaryOnLens(),
   onSpeak: () => {
     const text = transcript.lastKorean()?.translation ?? ''
     if (!speak(text, spokenTarget(), settings.ttsRate)) setStatus('error', '음성 읽기를 쓸 수 없습니다.')

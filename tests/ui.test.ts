@@ -10,6 +10,7 @@ import { Transcript } from '../src/transcript'
 import {
   mountUi,
   renderConversation,
+  setDisplayOptions,
   setMicLevel,
   setMicLive,
   setMicSource,
@@ -20,11 +21,15 @@ import {
   setTarget,
   setPhotoStatus,
   setStatus,
+  setSummaryBusy,
   setTtsOptions,
   showGroqChatModel,
   showKeyCheck,
   showPhotoResult,
   showPhotoError,
+  showReplyNote,
+  showSummary,
+  showSummaryError,
   showTtsTest,
 } from '../src/ui'
 import { LANGUAGES } from '../src/languages'
@@ -51,6 +56,9 @@ function mount(overrides: Partial<Settings> = {}) {
     onClear: vi.fn(),
     onSpeak: vi.fn(),
     onCheckKey: vi.fn(),
+    onDisplay: vi.fn(),
+    onSummary: vi.fn(),
+    onSummaryLens: vi.fn(),
   }
   mountUi(settings, true, handlers)
   return { settings, handlers }
@@ -368,6 +376,9 @@ describe('phone screen', () => {
       onClear: vi.fn(),
       onSpeak: vi.fn(),
       onCheckKey: vi.fn(),
+      onDisplay: vi.fn(),
+      onSummary: vi.fn(),
+      onSummaryLens: vi.fn(),
     }
     mountUi({ ...DEFAULT_SETTINGS, micSource: 'browser' }, false, handlers)
     expect(document.querySelector<HTMLElement>('#preview-note')?.hidden).toBe(false)
@@ -432,7 +443,8 @@ describe('phone screen', () => {
   })
 
   it('shows a photo translation in Korean with the Vietnamese it read', () => {
-    mount()
+    // The won note is covered on its own below; here the plain translation.
+    mount({ showKrw: false })
     expect(document.querySelector<HTMLElement>('#photo-result')!.hidden).toBe(true)
     showPhotoResult('Phở bò — 50.000đ', '쌀국수 — 50,000동')
     expect(document.querySelector<HTMLElement>('#photo-result')!.hidden).toBe(false)
@@ -442,14 +454,33 @@ describe('phone screen', () => {
     expect(document.querySelector<HTMLElement>('#photo-vi')!.hidden).toBe(true)
   })
 
-  it('opens the camera picker from the photo button', () => {
+  it('opens the in-page camera from the photo button, not the camera app', () => {
     mount()
     const input = document.querySelector<HTMLInputElement>('#photo-input')!
+    // The device camera app stays reachable from inside the camera box…
     expect(input.accept).toBe('image/*')
     expect(input.getAttribute('capture')).toBe('environment')
     const click = vi.spyOn(input, 'click')
     document.querySelector<HTMLButtonElement>('#photo-btn')!.click()
+    // …but the main button never leaves the WebView. happy-dom has no
+    // getUserMedia, so the card says which route does work instead.
+    expect(click).not.toHaveBeenCalled()
+    expect(document.querySelector<HTMLElement>('#photo-error')?.hidden).toBe(false)
+    expect(document.querySelector('#photo-error')?.textContent).toContain('앨범에서 고르기')
+    expect(document.querySelector('#photo-status')?.textContent).toContain('앨범')
+
+    document.querySelector<HTMLButtonElement>('#camera-device')!.click()
     expect(click).toHaveBeenCalled()
+  })
+
+  it('keeps the camera preview box hidden until it is needed', () => {
+    mount()
+    expect(document.querySelector<HTMLElement>('#camera-box')!.hidden).toBe(true)
+    const video = document.querySelector<HTMLVideoElement>('#camera-video')!
+    expect(video.hasAttribute('playsinline')).toBe(true)
+    expect(video.hasAttribute('autoplay')).toBe(true)
+    expect(document.querySelector('#camera-shot')?.textContent).toContain('찰칵')
+    expect(document.querySelector('#camera-close')?.textContent).toBe('닫기')
   })
 
   it('offers a second, capture-free input so the album never leaves the WebView', () => {
@@ -524,5 +555,173 @@ describe('phone screen', () => {
     // Vietnamese is lens-safe, so both lines come back.
     setLensOptions({ ...DEFAULT_SETTINGS, targetLang: 'vi' })
     expect(document.querySelector('#order-seg')?.getAttribute('data-off')).toBe('false')
+  })
+
+  it('switches the lens between 4 lines and 9 lines in one tap', () => {
+    const { handlers } = mount()
+    expect(document.querySelector('#density-compact')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#density-full')?.getAttribute('aria-selected')).toBe('false')
+    expect(document.querySelector('#density-note')?.textContent).toContain('최근 4줄')
+
+    document.querySelector<HTMLButtonElement>('#density-full')!.click()
+    expect(handlers.onDisplay).toHaveBeenCalledWith(expect.objectContaining({ lensDensity: 'full' }))
+    expect(document.querySelector('#density-full')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#density-note')?.textContent).toContain('9줄')
+
+    document.querySelector<HTMLButtonElement>('#density-compact')!.click()
+    expect(handlers.onDisplay).toHaveBeenLastCalledWith(
+      expect.objectContaining({ lensDensity: 'compact' }),
+    )
+    // Picking the one already on is not a repaint.
+    const calls = handlers.onDisplay.mock.calls.length
+    document.querySelector<HTMLButtonElement>('#density-compact')!.click()
+    expect(handlers.onDisplay.mock.calls.length).toBe(calls)
+  })
+
+  it('switches replies, won conversion and the 10-second lens clear', () => {
+    const { handlers } = mount()
+    const replies = document.querySelector<HTMLInputElement>('#set-replies')!
+    const krw = document.querySelector<HTMLInputElement>('#set-krw')!
+    const clear = document.querySelector<HTMLInputElement>('#set-autoclear')!
+    expect(replies.checked).toBe(false)
+    expect(krw.checked).toBe(true)
+    expect(clear.checked).toBe(true)
+
+    replies.checked = true
+    replies.dispatchEvent(new Event('change'))
+    expect(handlers.onDisplay).toHaveBeenCalledWith(expect.objectContaining({ showReplies: true }))
+
+    krw.checked = false
+    krw.dispatchEvent(new Event('change'))
+    expect(handlers.onDisplay).toHaveBeenLastCalledWith(expect.objectContaining({ showKrw: false }))
+
+    clear.checked = false
+    clear.dispatchEvent(new Event('change'))
+    expect(handlers.onDisplay).toHaveBeenLastCalledWith(expect.objectContaining({ autoClearSec: 0 }))
+    clear.checked = true
+    clear.dispatchEvent(new Event('change'))
+    expect(handlers.onDisplay).toHaveBeenLastCalledWith(expect.objectContaining({ autoClearSec: 10 }))
+
+    setDisplayOptions({ ...DEFAULT_SETTINGS, showReplies: false, autoClearSec: 0, lensDensity: 'full' })
+    expect(replies.checked).toBe(false)
+    expect(clear.checked).toBe(false)
+    expect(document.querySelector('#density-full')?.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('shows two suggested replies under the sentence, with 한글 발음 and meaning', () => {
+    const { settings } = mount()
+    const t = new Transcript()
+    const u = t.add('vi', 'Bao nhiêu tiền?', '얼마예요?')!
+    t.setReplies(u.id, [
+      { text: 'Cảm ơn', pron: '깜 언', meaning: '고마워요' },
+      { text: 'Đắt quá', pron: '닷 꽈', meaning: '너무 비싸요' },
+    ])
+    renderConversation(t.view(), { ...settings, showReplies: true })
+    const replies = document.querySelectorAll('#log .bubble .reply')
+    expect(replies).toHaveLength(2)
+    expect(replies[0].querySelector('.reply-text')?.textContent).toBe('Cảm ơn')
+    expect(replies[0].querySelector('.reply-pron')?.textContent).toBe('깜 언')
+    expect(replies[0].querySelector('.reply-meaning')?.textContent).toBe('고마워요')
+
+    // Off: the same conversation carries no reply block.
+    renderConversation(t.view(), { ...settings, showReplies: false })
+    expect(document.querySelectorAll('#log .bubble .reply')).toHaveLength(0)
+  })
+
+  it('puts the won figure beside a price on the phone, not on the original line', () => {
+    const { settings } = mount()
+    const t = new Transcript()
+    t.add('vi', '35만 동', '쌀국수 35만 동')
+    renderConversation(t.view(), { ...settings, showKrw: true })
+    const bubble = document.querySelector('#log .bubble')!
+    expect(bubble.querySelector('.main')?.textContent).toBe('쌀국수 35만 동 (약 1.8만 원)')
+    expect(bubble.querySelector('.sub')?.textContent).toBe('35만 동')
+
+    renderConversation(t.view(), { ...settings, showKrw: false })
+    expect(document.querySelector('#log .bubble .main')?.textContent).toBe('쌀국수 35만 동')
+  })
+
+  it('adds the won figure to a photo translation too', () => {
+    mount()
+    showPhotoResult('Phở bò — 50.000đ', '쌀국수 — 50,000동')
+    expect(document.querySelector('#photo-ko')?.textContent).toBe('쌀국수 — 50,000동 (약 2,500원)')
+    setDisplayOptions({ ...DEFAULT_SETTINGS, showKrw: false })
+    showPhotoResult('Phở bò — 50.000đ', '쌀국수 — 50,000동')
+    expect(document.querySelector('#photo-ko')?.textContent).toBe('쌀국수 — 50,000동')
+  })
+
+  it('orients the speaker for the reply language in the note', () => {
+    mount()
+    expect(document.querySelector('#reply-help')?.textContent).toContain('베트남어')
+    expect(document.querySelector('#krw-note')?.textContent).toContain('1,000동 ≈ 50.5원')
+    setTarget('ja')
+    expect(document.querySelector('#reply-help')?.textContent).toContain('일본어')
+  })
+
+  it('fills the summary card from a short summary', () => {
+    mount()
+    expect(document.querySelector<HTMLElement>('#summary-card')!.hidden).toBe(true)
+    setSummaryBusy(true)
+    expect(document.querySelector('#summary-btn')?.textContent).toContain('요약 중')
+    showSummary(['쌀국수 2그릇 7만 동', '12시에 다시 오기'])
+    expect(document.querySelector<HTMLElement>('#summary-card')!.hidden).toBe(false)
+    expect(document.querySelector('#summary-text')?.textContent).toBe(
+      '쌀국수 2그릇 7만 동\n12시에 다시 오기',
+    )
+    expect(document.querySelector<HTMLButtonElement>('#summary-btn')!.disabled).toBe(false)
+    expect(document.querySelector<HTMLButtonElement>('#summary-lens-btn')!.disabled).toBe(false)
+
+    showSummary([])
+    expect(document.querySelector('#summary-text')?.textContent).toContain('정리할 내용이 없습니다')
+    showSummaryError('요약: Groq API 키를 확인하세요.')
+    expect(document.querySelector('#summary-text')?.getAttribute('data-kind')).toBe('error')
+    expect(document.querySelector('#summary-text')?.textContent).toContain('API 키')
+  })
+
+  it('asks for a summary and offers to put it on the lens', () => {
+    const { handlers } = mount()
+    document.querySelector<HTMLButtonElement>('#summary-btn')!.click()
+    expect(handlers.onSummary).toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('#summary-lens-btn')!.click()
+    expect(handlers.onSummaryLens).toHaveBeenCalled()
+  })
+
+  it('copies the conversation from the 복사 button', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    const { settings } = mount()
+    const t = new Transcript()
+    t.add('vi', 'Bao nhiêu tiền?', '얼마예요?')
+    t.add('ko', '여기 얼마예요?', 'Cái này bao nhiêu tiền?')
+    renderConversation(t.view(), settings)
+
+    document.querySelector<HTMLButtonElement>('#copy-btn')!.click()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const copied = writeText.mock.calls[0][0] as string
+    expect(copied).toContain('상대: 얼마예요?')
+    expect(copied).toContain('나: 여기 얼마예요?')
+    expect(document.querySelector('#copy-note')?.textContent).toContain('복사했습니다')
+  })
+
+  it('says there is nothing to copy when the log is empty', async () => {
+    mount()
+    document.querySelector<HTMLButtonElement>('#copy-btn')!.click()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(document.querySelector('#copy-note')?.textContent).toContain('복사할 대화가 없습니다')
+  })
+
+  it('reports a failed reply request in the 대화 card', () => {
+    mount()
+    showReplyNote('추천 답장은 Groq 또는 Gemini 키가 있어야 만들 수 있습니다.', 'error')
+    const note = document.querySelector<HTMLElement>('#reply-note')!
+    expect(note.hidden).toBe(false)
+    expect(note.textContent).toContain('Groq')
+    expect(note.getAttribute('data-kind')).toBe('error')
+    showReplyNote('')
+    expect(note.hidden).toBe(true)
   })
 })

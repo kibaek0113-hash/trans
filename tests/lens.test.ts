@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { getAdvW, getTextWidth } from '@evenrealities/pretext'
 import {
+  COMPACT_LINES,
+  FULL_LINES,
   MINE_PREFIX,
+  REPLY_PREFIX,
+  lensMaxLines,
   renderLens,
   sanitizeLatin,
   sanitizeLensText,
@@ -151,6 +155,65 @@ describe('renderLens', () => {
     for (let i = 1; i <= 4; i++) t.add('vi', `cau ${i}`, `문장${i}`)
     // Four utterances = eight lines, the lens keeps the last three.
     expect(renderLens(t.view(), { ...both, maxLines: 3 })).toBe('문장3\ncau 4\n문장4')
+  })
+})
+
+describe('lens density (1.3.5)', () => {
+  it('gives the compact lens four lines and the full one nine', () => {
+    expect(COMPACT_LINES).toBe(4)
+    expect(FULL_LINES).toBe(9)
+    expect(lensMaxLines('compact', 9)).toBe(4)
+    expect(lensMaxLines('full', 9)).toBe(9)
+    // An install that saved nothing, or something odd, is compact.
+    expect(lensMaxLines(undefined, 9)).toBe(4)
+    expect(lensMaxLines('huge', 9)).toBe(4)
+    // Never more than the body area can actually draw.
+    expect(lensMaxLines('full', 3)).toBe(3)
+    expect(lensMaxLines('compact', 0)).toBe(1)
+  })
+
+  it('keeps only the newest sentences in the compact window', () => {
+    const t = new Transcript()
+    for (let i = 1; i <= 5; i++) t.add('vi', `cau ${i}`, `문장${i}`)
+    expect(renderLens(t.view(), { ...opts, maxLines: lensMaxLines('compact', 9) })).toBe(
+      '문장2\n문장3\n문장4\n문장5',
+    )
+    // Two lines per sentence with both languages: the newest two sentences.
+    const both2 = new Transcript()
+    for (let i = 1; i <= 3; i++) both2.add('vi', `Bao nhiêu ${i}`, `얼마예요 ${i}?`)
+    expect(renderLens(both2.view(), { ...both, maxLines: lensMaxLines('compact', 9) })).toBe(
+      'Bao nhiêu 2\n얼마예요 2?\nBao nhiêu 3\n얼마예요 3?',
+    )
+  })
+
+  it('adds one reply line at the bottom when replies are on', () => {
+    const t = new Transcript()
+    t.add('vi', 'Bao nhiêu tiền?', '얼마예요?')
+    const out = renderLens(t.view(), {
+      ...both,
+      reply: { text: 'Cảm ơn', pron: '깜 언' },
+    })
+    expect(out).toBe(`Bao nhiêu tiền?\n얼마예요?\n${REPLY_PREFIX}Cảm ơn (깜 언)`)
+  })
+
+  it('sends only the 한글 발음 when the reply script cannot be drawn', () => {
+    const t = new Transcript()
+    t.add('ru', 'Сколько?', '얼마예요?')
+    const out = renderLens(t.view(), {
+      ...both,
+      targetLang: 'ru',
+      reply: { text: 'Спасибо', pron: '스빠시바' },
+    })
+    expect(out).toBe(`얼마예요?\n${REPLY_PREFIX}스빠시바`)
+  })
+
+  it('drops the reply line when nothing of it can be drawn', () => {
+    const t = new Transcript()
+    t.add('vi', 'Bao nhiêu tiền?', '얼마예요?')
+    expect(renderLens(t.view(), { ...both, reply: { text: '', pron: '' } })).toBe(
+      'Bao nhiêu tiền?\n얼마예요?',
+    )
+    expect(renderLens(t.view(), { ...both, reply: null })).toBe('Bao nhiêu tiền?\n얼마예요?')
   })
 })
 

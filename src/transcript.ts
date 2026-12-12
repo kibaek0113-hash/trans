@@ -6,6 +6,8 @@
 // Simultaneous mode updates one entry while it is spoken: setLive() fills the
 // provisional translation, commit() replaces it with the finished one.
 
+import type { ReplySuggestion } from './replies'
+
 /** `ko` for the wearer, a catalog code for the other person, `other` for noise. */
 export type Lang = string
 
@@ -24,6 +26,8 @@ export interface Utterance {
   at: number
   /** Provisional: still being spoken, the translation may change. */
   live?: boolean
+  /** 💬 Replies suggested for this sentence (1.3.5), newest only on the lens. */
+  replies?: ReplySuggestion[]
 }
 
 const MAX_UTTERANCES = 200
@@ -111,6 +115,23 @@ export class Transcript {
 
   view(): Utterance[] {
     return this.list
+  }
+
+  /** Attaches reply suggestions to one finished sentence. */
+  setReplies(id: number, replies: ReplySuggestion[]): Utterance | undefined {
+    const u = this.list.find((e) => e.id === id)
+    if (!u) return undefined
+    u.replies = replies
+    return u
+  }
+
+  /** The newest finished sentence from the other person, with or without replies. */
+  lastOtherFinal(): Utterance | undefined {
+    for (let i = this.list.length - 1; i >= 0; i--) {
+      const u = this.list[i]
+      if (u.lang !== MY_LANG && u.lang !== NOISE_LANG && !u.live && u.translation) return u
+    }
+    return undefined
   }
 
   clear(): void {

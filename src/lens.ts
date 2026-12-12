@@ -20,6 +20,25 @@ import { MY_LANG, latinLensSafe } from './languages'
 /** Which line comes first when the lens shows both (`original` vs Korean). */
 export type LensOrder = 'vi-ko' | 'ko-vi'
 
+/**
+ * How much of the conversation the lens carries. `compact` is the 1.3.5
+ * default: the newest 4 lines only, so the field of view stays airy while
+ * walking. `full` keeps the 9 lines the body area can draw.
+ */
+export type LensDensity = 'compact' | 'full'
+
+/** The short window: about one bilingual utterance, two Korean-only ones. */
+export const COMPACT_LINES = 4
+/** The whole body area of a 576×288 lens (see bodyGeometry). */
+export const FULL_LINES = 9
+
+/** Lines the lens may use for the chosen density, never more than fit. */
+export function lensMaxLines(density: LensDensity | string | undefined, available = FULL_LINES): number {
+  const fit = Number.isFinite(available) ? Math.max(1, Math.floor(available)) : FULL_LINES
+  const want = density === 'full' ? FULL_LINES : COMPACT_LINES
+  return Math.min(want, fit)
+}
+
 export const NOISE_LANG = 'other'
 
 export interface LensOptions {
@@ -35,10 +54,13 @@ export interface LensOptions {
   order?: LensOrder
   /** The language the other person speaks: decides if its own script may go up. */
   targetLang?: string
+  /** 💬 The newest reply suggestion, one line at the bottom (showReplies). */
+  reply?: { text: string; pron: string } | null
   measure: (text: string) => number
 }
 
 export const MINE_PREFIX = '나: '
+export const REPLY_PREFIX = '답: '
 export const WAITING = '…'
 
 // Korean-only lens (the default): ASCII, Hangul and the punctuation the
@@ -177,18 +199,35 @@ export function wrap(text: string, maxWidth: number, measure: (t: string) => num
   return lines
 }
 
+/** The one-line reply hint: the reply itself when its script is drawable. */
+export function replyLine(
+  reply: { text: string; pron: string },
+  originalSafe: boolean,
+): string {
+  const text = originalSafe ? sanitizeLatin(reply.text) : ''
+  const pron = sanitizeLensText(reply.pron)
+  if (!text && !pron) return ''
+  if (text && pron) return `${REPLY_PREFIX}${text} (${pron})`
+  return `${REPLY_PREFIX}${text || pron}`
+}
+
 /** Returns the newest lines that fit on the lens, joined with newlines. */
 export function renderLens(list: Utterance[], opts: LensOptions): string {
+  const originalSafe = latinLensSafe(opts.targetLang)
   const lines: string[] = []
   for (const e of entries(list, {
     showMine: opts.showMine,
     bilingual: opts.bilingual === true,
     order: opts.order === 'ko-vi' ? 'ko-vi' : 'vi-ko',
-    originalSafe: latinLensSafe(opts.targetLang),
+    originalSafe,
   })) {
     const clean = e.text.trim()
     if (!clean) continue
     lines.push(...wrap(clean, opts.maxWidth, opts.measure))
   }
+  // The reply hint sits at the bottom, and is the first thing dropped when the
+  // chosen window is already full.
+  const hint = opts.reply ? replyLine(opts.reply, originalSafe) : ''
+  if (hint) lines.push(...wrap(hint, opts.maxWidth, opts.measure))
   return lines.slice(-opts.maxLines).join('\n')
 }

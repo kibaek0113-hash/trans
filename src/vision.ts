@@ -66,13 +66,29 @@ export class VisionError extends Error {
 export const VISION_PROMPT = `You are a translator running inside smart glasses worn by a Korean traveler abroad.
 The photo shows text in some language: a restaurant menu, a shop sign, a label, a ticket or a phone screen. The language may be Vietnamese, English, Japanese, Chinese, Korean, Thai, German, Russian, French, Spanish or any other — read whatever is printed.
 
-Read the text and answer with ONE JSON object, nothing else:
+Read the sign the way a person reads it, not line by line, and answer with ONE JSON object, nothing else:
 {"source":"...","korean":"..."}
 
-- "source": the text exactly as printed, in its own script and spelling (Vietnamese diacritics, Japanese kana, Cyrillic, Chinese characters …), keeping prices and numbers. Put each menu item, sign line or sentence on its own line. At most 8 lines: if the photo has more text, keep the 8 lines a traveler needs most (main dishes with prices, warnings, opening hours). Skip text that is too blurry to read, logos and decorative letters.
-- "korean": the Korean translation of each source line, in the same order and on the same line, so a Korean reader can match them one to one. For a menu write "음식 이름 — 가격" using the price as printed (e.g. "쌀국수 — 50,000동"). Keep it short: this is read on a tiny lens. No commentary, no romanization, no notes.
+How to read it:
+- MERGE: a sentence wrapped over several lines is ONE line. "KHÔNG HÚT THUỐC / TRONG PHÒNG" is a single instruction: 객실 내 금연.
+- DEDUPLICATE: when the sign says the same thing in several languages (the local language, English and Korean) or repeats it, output it ONCE as one Korean line. Never write the same meaning twice. Example: "KHÔNG HÚT THUỐC TRONG PHÒNG / NO SMOKING IN THE ROOM / 객실 내 금연" → one line: 객실 내 금연.
+- SKIP KOREAN: text already printed in Korean needs no translation, so leave it out — unless the photo has no other text, in which case copy that Korean once so the wearer still sees it.
+- KEEP what a traveler acts on: menu items with prices, warnings and rules, opening hours, ticket and room prices, addresses, phone numbers. Skip logos, decorative letters, brand names that carry no information, and text too blurry to read.
+
+- "source": the text exactly as printed, in its own script and spelling, keeping prices and numbers. When several lines were merged or deduplicated into one meaning, write that meaning once, in the most informative language on the sign (the local language first). One source line per Korean line, in the same order.
+- "korean": the Korean translation of each source line, in the same order and on the same line, so a Korean reader can match them one to one. For a menu write "음식 이름 — 가격" using the price as printed (e.g. "쌀국수 — 50,000동"). Keep it short: this is read on a tiny lens — at most 8 lines, one line per item or rule. No commentary, no romanization, no notes.
 - If the photo has no readable text, answer {"source":"","korean":""}.
 - Never answer in English. Translate into natural Korean.`
+
+/**
+ * The rules the prompt leans on, named for the tests: a sign read line by line
+ * repeated one Korean sentence four times on the lens (1.3.4), so the prompt
+ * has to ask for a merge, a dedupe and a skip of Korean text.
+ */
+export const VISION_MERGE_RULE = 'MERGE: a sentence wrapped over several lines is ONE line.'
+export const VISION_DEDUPE_RULE =
+  'DEDUPLICATE: when the sign says the same thing in several languages'
+export const VISION_SKIP_KOREAN_RULE = 'SKIP KOREAN: text already printed in Korean needs no translation'
 
 function tidyLines(text: string): string {
   return text
