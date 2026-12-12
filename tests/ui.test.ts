@@ -127,17 +127,47 @@ describe('phone screen', () => {
   })
 
   it('shows the key field of the engine that is selected', () => {
-    mount()
+    mount({ engine: 'deepgram', deepgramKey: 'dg_1' })
+    const deepgramFields = document.querySelector<HTMLElement>('#deepgram-fields')!
     const groqFields = document.querySelector<HTMLElement>('#groq-fields')!
     const geminiFields = document.querySelector<HTMLElement>('#gemini-fields')!
-    expect(groqFields.hidden).toBe(false)
+    expect(deepgramFields.hidden).toBe(false)
+    expect(groqFields.hidden).toBe(true)
     expect(geminiFields.hidden).toBe(true)
+    expect(document.querySelector<HTMLInputElement>('#set-deepgram-key')!.value).toBe('dg_1')
 
     const select = document.querySelector<HTMLSelectElement>('#set-engine')!
+    select.value = 'groq'
+    select.dispatchEvent(new Event('change'))
+    expect(deepgramFields.hidden).toBe(true)
+    expect(groqFields.hidden).toBe(false)
+
     select.value = 'gemini'
     select.dispatchEvent(new Event('change'))
     expect(groqFields.hidden).toBe(true)
     expect(geminiFields.hidden).toBe(false)
+  })
+
+  it('offers the live Deepgram engine first, marked as the quick one', () => {
+    mount()
+    const options = [...document.querySelectorAll<HTMLOptionElement>('#set-engine option')]
+    expect(options.map((o) => o.value)).toEqual(['deepgram', 'groq', 'gemini'])
+    expect(options[0].textContent).toBe('Deepgram 실시간 (0.5초·추천)')
+    expect(options[1].textContent).toBe('Groq (무료)')
+  })
+
+  it('saves the Deepgram key and model with the engine', () => {
+    const { handlers } = mount()
+    document.querySelector<HTMLSelectElement>('#set-engine')!.value = 'deepgram'
+    document.querySelector<HTMLInputElement>('#set-deepgram-key')!.value = ' dg_NEW '
+    document.querySelector<HTMLInputElement>('#set-deepgram-model')!.value = 'nova-2'
+    document.querySelector<HTMLInputElement>('#set-groq-key')!.value = 'gsk_KEPT'
+    document.querySelector<HTMLFormElement>('#settings-form')!.dispatchEvent(new Event('submit'))
+    const saved = handlers.onSave.mock.calls[0][0] as Settings
+    expect(saved.engine).toBe('deepgram')
+    expect(saved.deepgramKey).toBe('dg_NEW')
+    expect(saved.deepgramModel).toBe('nova-2')
+    expect(saved.groqKey).toBe('gsk_KEPT')
   })
 
   it('checks the key with the engine it belongs to', () => {
@@ -150,6 +180,11 @@ describe('phone screen', () => {
     document.querySelector<HTMLInputElement>('#set-model')!.value = 'gemini-2.5-flash'
     document.querySelector<HTMLButtonElement>('#check-btn')!.click()
     expect(handlers.onCheckKey).toHaveBeenCalledWith('AIza_1', 'gemini', 'gemini-2.5-flash')
+
+    document.querySelector<HTMLInputElement>('#set-deepgram-key')!.value = 'dg_1'
+    document.querySelector<HTMLInputElement>('#set-deepgram-model')!.value = 'nova-3'
+    document.querySelector<HTMLButtonElement>('#deepgram-check-btn')!.click()
+    expect(handlers.onCheckKey).toHaveBeenCalledWith('dg_1', 'deepgram', 'nova-3')
   })
 
   it('asks before nothing: an empty key still reaches the check, which explains it', () => {
@@ -227,6 +262,9 @@ describe('phone screen', () => {
     expect(document.querySelector('#groq-check-note')?.getAttribute('data-kind')).toBe('ok')
     showKeyCheck('Gemini 키가 정상입니다', 'ok', 'gemini')
     expect(document.querySelector('#check-note')?.getAttribute('data-kind')).toBe('ok')
+    showKeyCheck('Deepgram 키가 정상입니다', 'ok', 'deepgram')
+    expect(document.querySelector('#deepgram-check-note')?.getAttribute('data-kind')).toBe('ok')
+    expect(document.querySelector('#deepgram-check-note')?.textContent).toBe('Deepgram 키가 정상입니다')
 
     setMode('both')
     expect(document.querySelector('#mode-both')?.getAttribute('aria-selected')).toBe('true')

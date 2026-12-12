@@ -62,6 +62,19 @@ describe('parseSettings', () => {
     )
   })
 
+  it('keeps the Deepgram engine and its key as saved', () => {
+    expect(DEFAULT_SETTINGS.deepgramKey).toBe('')
+    expect(DEFAULT_SETTINGS.deepgramModel).toBe('nova-3')
+    const s = parseSettings(
+      JSON.stringify({ engine: 'deepgram', deepgramKey: ' dg_KEY ', deepgramModel: '', groqKey: 'gsk_1' }),
+    )
+    expect(s.engine).toBe('deepgram')
+    expect(s.deepgramKey).toBe('dg_KEY')
+    expect(s.deepgramModel).toBe('nova-3')
+    // The Groq key stays: Deepgram uses it for the translation step.
+    expect(s.groqKey).toBe('gsk_1')
+  })
+
   it('does not leave Groq selected with no key when a Gemini key exists', () => {
     const s = parseSettings(JSON.stringify({ engine: 'groq', groqKey: '', geminiKey: 'AIza_1' }))
     expect(s.engine).toBe('gemini')

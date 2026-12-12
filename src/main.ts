@@ -1,6 +1,15 @@
 import { getTextWidth } from '@evenrealities/pretext'
 import './styles.css'
-import { checkEngineKey, engineLabel, errorInfo, hasEngineKey, missingKeyMessage, translateAudio } from './engine'
+import { makeTextTranslator, startDeepgramStream } from './deepgram'
+import {
+  checkEngineKey,
+  engineLabel,
+  errorInfo,
+  hasEngineKey,
+  missingKeyLens,
+  missingKeyMessage,
+  translateAudio,
+} from './engine'
 import { bodyGeometry, connectGlasses } from './glasses'
 import type { GeminiResult } from './gemini'
 import { suggestedChatModel } from './groq'
@@ -204,38 +213,52 @@ async function start() {
   if (!hasEngineKey(settings)) {
     setStatus('error', missingKeyMessage(settings))
     setPauseButton('idle')
-    await showLensStatus(settings.engine === 'gemini' ? '휴대폰에서 Gemini 키를 입력하세요' : '휴대폰에서 Groq 키를 입력하세요')
+    await showLensStatus(missingKeyLens(settings))
     // Open the mic anyway: the level bar at the top is how the user checks
     // that the microphone hears anything, key or no key.
     if (!micOn) await startMic()
     return
   }
 
-  stream = startLiveStream(
-    {
-      hasKey: true,
-      sensitivity: settings.sensitivity,
-      livePreview: settings.livePreview,
-      translate: (pcm, kind) =>
-        translateAudio(pcm, settings, {
-          partial: kind === 'interim',
-          allowKorean: settings.mode === 'both',
-        }),
+  const handlers = {
+    onInterim: (r: GeminiResult, key: string) => {
+      if (!r.translation) return
+      transcript.setLive(key, r.language, r.original, r.translation)
+      scheduleRender()
     },
-    {
-      onInterim: (r, key) => {
-        if (!r.translation) return
-        transcript.setLive(key, r.language, r.original, r.translation)
-        scheduleRender()
-      },
-      onFinal: onResult,
-      onStatus: onStreamStatus,
-      onBusy: (n) => {
-        pendingCount = n
-        if (!paused) showLive()
-      },
+    onFinal: onResult,
+    onStatus: onStreamStatus,
+    onBusy: (n: number) => {
+      pendingCount = n
+      if (!paused) showLive()
     },
-  )
+  }
+
+  stream =
+    settings.engine === 'deepgram'
+      ? startDeepgramStream(
+          {
+            apiKey: settings.deepgramKey,
+            model: settings.deepgramModel,
+            mode: settings.mode,
+            livePreview: settings.livePreview,
+            translate: makeTextTranslator(settings),
+          },
+          handlers,
+        )
+      : startLiveStream(
+          {
+            hasKey: true,
+            sensitivity: settings.sensitivity,
+            livePreview: settings.livePreview,
+            translate: (pcm, kind) =>
+              translateAudio(pcm, settings, {
+                partial: kind === 'interim',
+                allowKorean: settings.mode === 'both',
+              }),
+          },
+          handlers,
+        )
   setPauseButton('running')
   if (!micOn) await startMic()
   if (!paused && !micOn) setPauseButton('paused')
@@ -366,9 +389,11 @@ mountUi(settings, glasses.isReal, {
     const probe: Settings = {
       ...settings,
       engine,
+      deepgramKey: engine === 'deepgram' ? key : settings.deepgramKey,
+      deepgramModel: engine === 'deepgram' && model ? model : settings.deepgramModel,
       groqKey: engine === 'groq' ? key : settings.groqKey,
       geminiKey: engine === 'gemini' ? key : settings.geminiKey,
-      geminiModel: model || settings.geminiModel,
+      geminiModel: engine === 'gemini' && model ? model : settings.geminiModel,
     }
     checkEngineKey(probe)
       .then((msg) => {

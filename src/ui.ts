@@ -82,6 +82,14 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     handlers.onCheckKey($<HTMLInputElement>('#set-groq-key').value.trim(), 'groq', groqSttValue())
   })
 
+  $('#deepgram-check-btn').addEventListener('click', () => {
+    handlers.onCheckKey(
+      $<HTMLInputElement>('#set-deepgram-key').value.trim(),
+      'deepgram',
+      deepgramModelValue(),
+    )
+  })
+
   $('#check-btn').addEventListener('click', () => {
     handlers.onCheckKey($<HTMLInputElement>('#set-key').value.trim(), 'gemini', modelValue())
   })
@@ -91,6 +99,8 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     const next: Settings = {
       ...current,
       engine: $<HTMLSelectElement>('#set-engine').value as Engine,
+      deepgramKey: $<HTMLInputElement>('#set-deepgram-key').value.trim(),
+      deepgramModel: deepgramModelValue(),
       groqKey: $<HTMLInputElement>('#set-groq-key').value.trim(),
       groqSttModel: groqSttValue(),
       groqChatModel: $<HTMLInputElement>('#set-groq-chat').value.trim() || current.groqChatModel,
@@ -122,7 +132,7 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     window.speechSynthesis.addEventListener?.('voiceschanged', check)
   }
 
-  if (!settings.groqKey && !settings.geminiKey) $<HTMLDetailsElement>('#settings-box').open = true
+  if (!settings.groqKey && !settings.geminiKey && !settings.deepgramKey) $<HTMLDetailsElement>('#settings-box').open = true
   setMicLevel(0)
 }
 
@@ -134,7 +144,12 @@ function groqSttValue(): string {
   return $<HTMLInputElement>('#set-groq-stt').value.trim() || current.groqSttModel
 }
 
+function deepgramModelValue(): string {
+  return $<HTMLInputElement>('#set-deepgram-model').value.trim() || current.deepgramModel
+}
+
 function showEngineFields(engine: Engine): void {
+  $('#deepgram-fields').hidden = engine !== 'deepgram'
   $('#groq-fields').hidden = engine !== 'groq'
   $('#gemini-fields').hidden = engine !== 'gemini'
 }
@@ -207,6 +222,8 @@ export function setMicLive(active: boolean, note?: string): void {
 
 function fillSettings(s: Settings, isReal: boolean) {
   $<HTMLSelectElement>('#set-engine').value = s.engine
+  $<HTMLInputElement>('#set-deepgram-key').value = s.deepgramKey
+  $<HTMLInputElement>('#set-deepgram-model').value = s.deepgramModel
   $<HTMLInputElement>('#set-groq-key').value = s.groqKey
   $<HTMLInputElement>('#set-groq-stt').value = s.groqSttModel
   $<HTMLInputElement>('#set-groq-chat').value = s.groqChatModel
@@ -230,7 +247,8 @@ function flash(sel: string, text: string) {
 
 /** Result of a "check key" button. */
 export function showKeyCheck(text: string, kind: 'ok' | 'error' | 'busy', engine: Engine = 'groq'): void {
-  const el = $(engine === 'gemini' ? '#check-note' : '#groq-check-note')
+  const sel = engine === 'gemini' ? '#check-note' : engine === 'deepgram' ? '#deepgram-check-note' : '#groq-check-note'
+  const el = $(sel)
   el.textContent = text
   el.dataset.kind = kind
 }

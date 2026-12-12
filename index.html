@@ -84,14 +84,48 @@
         <label>
           번역 엔진
           <select id="set-engine">
-            <option value="groq">Groq (무료 · 지역제한 없음, 추천)</option>
+            <option value="deepgram">Deepgram 실시간 (0.5초·추천)</option>
+            <option value="groq">Groq (무료)</option>
             <option value="gemini">Gemini (무료)</option>
           </select>
           <small>
-            Groq은 베트남에서도 그대로 됩니다(구글 Gemini는 “User location is not supported”가 뜰 수 있음).
-            엔진마다 그 서비스의 무료 키 하나만 있으면 됩니다.
+            <b>Deepgram</b>은 말하는 도중에 바로 알아듣고(약 0.5초) 번역합니다. 무료 크레딧 키 하나면 되고, 번역은 저장된
+            Groq 키가 있으면 그것으로, 없으면 무료 공개 번역으로 합니다. <b>Groq</b>은 카드 없이 무료이고 베트남에서도 그대로
+            됩니다(구글 Gemini는 “User location is not supported”가 뜰 수 있음). 문장이 끝난 뒤 번역되는 방식입니다.
           </small>
         </label>
+
+        <div id="deepgram-fields">
+          <label>
+            Deepgram API 키
+            <span class="field">
+              <input
+                id="set-deepgram-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Deepgram 키 (console.deepgram.com)"
+              />
+              <button type="button" class="link key-toggle" data-for="set-deepgram-key">보기</button>
+            </span>
+            <small>
+              <b>console.deepgram.com</b> 에서 구글 계정으로 로그인 → API Keys → Create Key($200 무료 크레딧, 카드 불필요).
+              키는 이 기기에만 저장됩니다. 번역에 쓸 Groq 키는 아래 Groq 칸에 따로 넣어 두면 Deepgram이 그대로 씁니다.
+            </small>
+          </label>
+          <div class="row">
+            <button id="deepgram-check-btn" type="button" class="ghost">Deepgram 키 확인</button>
+            <span id="deepgram-check-note" class="note inline"></span>
+          </div>
+          <details class="sub">
+            <summary>Deepgram 모델 (보통 그대로)</summary>
+            <label>
+              음성인식 모델
+              <input id="set-deepgram-model" type="text" autocomplete="off" spellcheck="false" />
+              <small>기본 <code>nova-3</code> (베트남어 스트리밍). 그 모델을 쓸 수 없는 계정이면 <code>nova-2</code>로 자동 전환합니다.</small>
+            </label>
+          </details>
+        </div>
 
         <div id="groq-fields">
           <label>
@@ -170,7 +204,7 @@
           </select>
         </label>
         <label class="check">
-          <input id="set-live" type="checkbox" /> 동시통역처럼 말하는 도중에도 자막 갱신 (약 2초마다)
+          <input id="set-live" type="checkbox" /> 동시통역처럼 말하는 도중에도 자막 갱신 (Deepgram은 약 0.7초마다)
         </label>
         <label class="check"><input id="set-speak" type="checkbox" /> 내 말의 베트남어 번역을 자동으로 읽어주기</label>
         <label>

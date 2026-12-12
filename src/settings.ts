@@ -1,17 +1,25 @@
 import { GEMINI_DEFAULT_MODEL } from './gemini'
+import { DEEPGRAM_MODEL } from './deepgram'
 import { GROQ_CHAT_MODEL, GROQ_STT_MODEL } from './groq'
 import type { Sensitivity } from './vad'
 
 export type MicSource = 'glasses' | 'phone' | 'browser'
 
-/** Which service does speech recognition + translation. */
-export type Engine = 'groq' | 'gemini'
+/**
+ * Which service does speech recognition + translation.
+ * - deepgram: live WebSocket recognition (about 0.5 s behind the speaker).
+ * - groq / gemini: one finished sentence at a time, uploaded as audio.
+ */
+export type Engine = 'deepgram' | 'groq' | 'gemini'
 
 /** What the lens is allowed to show. */
 export type Mode = 'vnOnly' | 'both'
 
 export interface Settings {
   engine: Engine
+  /** Deepgram key (console.deepgram.com). Live recognition; free credit. */
+  deepgramKey: string
+  deepgramModel: string
   /** Groq key (console.groq.com/keys). Free, no card, works in Vietnam. */
   groqKey: string
   groqSttModel: string
@@ -39,7 +47,12 @@ export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
 const LEGACY_GROQ_CHAT_MODEL = 'llama-3.3-70b-versatile'
 
 export const DEFAULT_SETTINGS: Settings = {
+  // Deepgram streams while the other person is still speaking, but it needs a
+  // key with free credit; Groq stays the default for a fresh install because it
+  // is free and needs no card.
   engine: 'groq',
+  deepgramKey: '',
+  deepgramModel: DEEPGRAM_MODEL,
   groqKey: '',
   groqSttModel: GROQ_STT_MODEL,
   groqChatModel: GROQ_CHAT_MODEL,
@@ -67,12 +80,14 @@ export function parseSettings(raw: string | null | undefined): Settings {
       if (!s.groqKey && s.geminiKey) s.engine = 'gemini'
       s.micSource = 'phone'
     }
-    if (s.engine !== 'groq' && s.engine !== 'gemini') s.engine = 'groq'
+    if (s.engine !== 'groq' && s.engine !== 'gemini' && s.engine !== 'deepgram') s.engine = 'groq'
     if (!['glasses', 'phone', 'browser'].includes(s.micSource)) s.micSource = 'phone'
     if (!['high', 'normal', 'low'].includes(s.sensitivity)) s.sensitivity = 'high'
     if (s.mode !== 'vnOnly' && s.mode !== 'both') s.mode = 'vnOnly'
     s.groqKey = typeof s.groqKey === 'string' ? s.groqKey.trim() : ''
     s.geminiKey = typeof s.geminiKey === 'string' ? s.geminiKey.trim() : ''
+    s.deepgramKey = typeof s.deepgramKey === 'string' ? s.deepgramKey.trim() : ''
+    if (typeof s.deepgramModel !== 'string' || !s.deepgramModel.trim()) s.deepgramModel = DEEPGRAM_MODEL
     if (typeof s.groqSttModel !== 'string' || !s.groqSttModel.trim()) s.groqSttModel = GROQ_STT_MODEL
     if (typeof s.groqChatModel !== 'string' || !s.groqChatModel.trim()) s.groqChatModel = GROQ_CHAT_MODEL
     // The old build hard-coded this model and some Groq projects block it, so a
