@@ -1,7 +1,8 @@
 import { GEMINI_DEFAULT_MODEL } from './gemini'
 import { DEEPGRAM_MODEL } from './deepgram'
 import { GROQ_CHAT_MODEL, GROQ_STT_MODEL } from './groq'
-import type { Sensitivity } from './vad'
+import type { LensOrder } from './lens'
+import type { ListenScene, Sensitivity } from './vad'
 
 export type MicSource = 'glasses' | 'phone' | 'browser'
 
@@ -30,10 +31,16 @@ export interface Settings {
   micSource: MicSource
   /** How easily quiet speech starts an utterance. */
   sensitivity: Sensitivity
+  /** Conversation at the table, or a TV/broadcast heard from far away. */
+  listenScene: ListenScene
   /** Update the lens while someone is still speaking (simultaneous mode). */
   livePreview: boolean
   /** vnOnly: lens gets Vietnamese speech only. both: my Korean also gets a phone card. */
   mode: Mode
+  /** Lens shows the Vietnamese original together with its Korean translation. */
+  bilingualLens: boolean
+  /** Which line comes first when both are shown. */
+  lensOrder: LensOrder
   /** Advanced: also print what I said (Korean) on the lens. */
   showMineOnLens: boolean
   /** Read my Vietnamese translation aloud (both mode). */
@@ -65,8 +72,13 @@ export const DEFAULT_SETTINGS: Settings = {
   // The glasses mic struggles in a noisy street; the phone mic is the safe default.
   micSource: 'phone',
   sensitivity: 'high',
+  listenScene: 'conversation',
   livePreview: true,
   mode: 'vnOnly',
+  // 1.3.2: the wearer asked for the Vietnamese original and the Korean
+  // translation to sit on the lens together, original first.
+  bilingualLens: true,
+  lensOrder: 'vi-ko',
   showMineOnLens: false,
   autoSpeak: true,
   speechRate: 0.9,
@@ -87,6 +99,7 @@ export function parseSettings(raw: string | null | undefined): Settings {
     if (s.engine !== 'groq' && s.engine !== 'gemini' && s.engine !== 'deepgram') s.engine = 'groq'
     if (!['glasses', 'phone', 'browser'].includes(s.micSource)) s.micSource = 'phone'
     if (!['high', 'normal', 'low'].includes(s.sensitivity)) s.sensitivity = 'high'
+    if (s.listenScene !== 'broadcast' && s.listenScene !== 'conversation') s.listenScene = 'conversation'
     if (s.mode !== 'vnOnly' && s.mode !== 'both') s.mode = 'vnOnly'
     s.groqKey = typeof s.groqKey === 'string' ? s.groqKey.trim() : ''
     s.geminiKey = typeof s.geminiKey === 'string' ? s.geminiKey.trim() : ''
@@ -104,6 +117,10 @@ export function parseSettings(raw: string | null | undefined): Settings {
     // broken; fall back to the key the user actually has.
     if (s.engine === 'groq' && !s.groqKey.trim() && s.geminiKey.trim()) s.engine = 'gemini'
     s.livePreview = s.livePreview !== false
+    // Older installs have no bilingual key: they get the bilingual lens too,
+    // which is what this version was asked for. A saved false stays false.
+    s.bilingualLens = s.bilingualLens !== false
+    s.lensOrder = s.lensOrder === 'ko-vi' ? 'ko-vi' : 'vi-ko'
     s.showMineOnLens = !!s.showMineOnLens
     s.autoSpeak = !!s.autoSpeak
     if (typeof s.speechRate !== 'number' || !(s.speechRate >= 0.5 && s.speechRate <= 1.5)) {

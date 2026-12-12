@@ -2,6 +2,8 @@
 // the other person" card, the conversation log, settings and the lens preview.
 
 import type { Engine, MicSource, Mode, Settings } from './settings'
+import type { LensOrder } from './lens'
+import type { ListenScene } from './vad'
 import type { Utterance } from './transcript'
 import { hasVietnameseVoice, speechAvailable } from './speech'
 
@@ -11,6 +13,10 @@ export interface UiHandlers {
   onSave: (s: Settings) => void
   onMode: (m: Mode) => void
   onMicChange: (m: MicSource) => void
+  /** 대화 모드 / 방송·멀리 듣기: changes how faint speech may be. */
+  onScene: (scene: ListenScene) => void
+  /** Lens switches (bilingual, order, my Korean): applied at once, no reconnect. */
+  onLens: (s: Settings) => void
   onTogglePause: () => void
   onClear: () => void
   onSpeak: () => void
@@ -27,6 +33,12 @@ const MIC_DESC: Record<MicSource, string> = {
   phone: '휴대폰 마이크로 듣습니다. 폰을 상대 쪽으로 향하게 하세요. 인식률이 가장 좋습니다.',
   glasses: '안경 마이크로 듣습니다. 조용한 곳에서는 편하지만 시끄러운 길에서는 잘 안 들립니다.',
   browser: '이 기기의 마이크로 듣습니다.',
+}
+
+const SCENE_DESC: Record<ListenScene, string> = {
+  conversation: '바로 앞사람과 이야기할 때입니다. 작은 소리는 주변 소음으로 보고 걸러냅니다.',
+  broadcast:
+    'TV·방송·멀리 있는 말을 들을 때입니다. 작고 먼 소리도 걸러내지 않고 받아 적어 번역하므로, 주변 소음이 많은 곳에서는 엉뚱한 자막이 늘어날 수 있습니다.',
 }
 
 const WHO: Record<Utterance['lang'], string> = {
@@ -55,6 +67,7 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   fillSettings(settings, isReal)
   setMode(settings.mode)
   setMicSource(settings.micSource)
+  setScene(settings.listenScene)
   showEngineFields(settings.engine)
 
   $('#pause-btn').addEventListener('click', () => handlers.onTogglePause())
@@ -66,6 +79,16 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   $('#mode-both').addEventListener('click', () => chooseMode('both'))
   $('#mic-phone').addEventListener('click', () => chooseMic('phone'))
   $('#mic-glasses').addEventListener('click', () => chooseMic('glasses'))
+  $('#scene-talk').addEventListener('click', () => chooseScene('conversation'))
+  $('#scene-tv').addEventListener('click', () => chooseScene('broadcast'))
+  $<HTMLInputElement>('#set-bilingual').addEventListener('change', (e) =>
+    chooseLens({ bilingualLens: (e.target as HTMLInputElement).checked }),
+  )
+  $('#order-vi-ko').addEventListener('click', () => chooseLens({ lensOrder: 'vi-ko' }))
+  $('#order-ko-vi').addEventListener('click', () => chooseLens({ lensOrder: 'ko-vi' }))
+  $<HTMLInputElement>('#set-mine').addEventListener('change', (e) =>
+    chooseLens({ showMineOnLens: (e.target as HTMLInputElement).checked }),
+  )
 
   document.querySelectorAll<HTMLButtonElement>('.key-toggle').forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -168,6 +191,41 @@ function chooseMic(source: MicSource) {
   handlers.onMicChange(source)
 }
 
+function chooseScene(scene: ListenScene) {
+  if (current.listenScene === scene) return
+  current = { ...current, listenScene: scene }
+  setScene(scene)
+  handlers.onScene(scene)
+}
+
+/** Reflects 대화 모드 / 방송·멀리 듣기 in the one-tap switch. */
+export function setScene(scene: ListenScene): void {
+  $('#scene-talk').setAttribute('aria-selected', String(scene !== 'broadcast'))
+  $('#scene-tv').setAttribute('aria-selected', String(scene === 'broadcast'))
+  $('#scene-note').textContent = SCENE_DESC[scene]
+}
+
+/** Lens switches take effect immediately: the lens redraws, nothing reconnects. */
+function chooseLens(patch: { bilingualLens?: boolean; lensOrder?: LensOrder; showMineOnLens?: boolean }) {
+  current = { ...current, ...patch }
+  setLensOptions(current)
+  handlers.onLens(current)
+}
+
+/** Reflects the lens switches in the “안경 자막 순서” card. */
+export function setLensOptions(s: Settings): void {
+  $<HTMLInputElement>('#set-bilingual').checked = s.bilingualLens
+  $<HTMLInputElement>('#set-mine').checked = s.showMineOnLens
+  $('#order-vi-ko').setAttribute('aria-selected', String(s.lensOrder !== 'ko-vi'))
+  $('#order-ko-vi').setAttribute('aria-selected', String(s.lensOrder === 'ko-vi'))
+  $('#order-seg').dataset.off = String(!s.bilingualLens)
+  $('#lens-note').textContent = s.bilingualLens
+    ? s.lensOrder === 'ko-vi'
+      ? '안경에 한국어 번역이 먼저, 그 아래 베트남어 원문이 나옵니다.'
+      : '안경에 베트남어 원문이 먼저, 그 아래 한국어 번역이 나옵니다.'
+    : '안경에는 한국어 번역만 한 줄로 나옵니다.'
+}
+
 export function setMode(mode: Mode): void {
   $('#mode-vn').setAttribute('aria-selected', String(mode === 'vnOnly'))
   $('#mode-both').setAttribute('aria-selected', String(mode === 'both'))
@@ -231,10 +289,11 @@ function fillSettings(s: Settings, isReal: boolean) {
   $<HTMLInputElement>('#set-model').value = s.geminiModel
   $<HTMLSelectElement>('#set-mic').value = isReal ? (s.micSource === 'phone' ? 'phone' : 'glasses') : 'browser'
   $<HTMLSelectElement>('#set-sensitivity').value = s.sensitivity
+  setScene(s.listenScene)
   $<HTMLInputElement>('#set-live').checked = s.livePreview
-  $<HTMLInputElement>('#set-mine').checked = s.showMineOnLens
   $<HTMLInputElement>('#set-speak').checked = s.autoSpeak
   $<HTMLInputElement>('#set-rate').value = String(s.speechRate)
+  setLensOptions(s)
 }
 
 function flash(sel: string, text: string) {

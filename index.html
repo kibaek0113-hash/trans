@@ -43,6 +43,21 @@
       <p id="mic-note" class="note">말해 보세요. 막대가 움직이면 마이크가 소리를 받고 있습니다.</p>
     </section>
 
+    <section class="card scene">
+      <h2>듣는 상황</h2>
+      <div class="seg" role="tablist" aria-label="듣는 상황">
+        <button id="scene-talk" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b>대화 모드</b>
+          <small>앞사람과 이야기 · 소음은 걸러냄</small>
+        </button>
+        <button id="scene-tv" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b>방송 · 멀리 듣기</b>
+          <small>TV·방송·먼 말도 작게 놓치지 않음</small>
+        </button>
+      </div>
+      <p id="scene-note" class="note"></p>
+    </section>
+
     <section class="card">
       <h2>안경에 띄울 말</h2>
       <div class="seg" role="tablist" aria-label="번역 모드">
@@ -56,6 +71,27 @@
         </button>
       </div>
       <p id="mode-desc" class="note"></p>
+    </section>
+
+    <section class="card lens-opt">
+      <h2>안경 자막 순서</h2>
+      <label class="check">
+        <input id="set-bilingual" type="checkbox" checked /> 안경에 원문 + 번역 같이 보기
+      </label>
+      <div id="order-seg" class="seg" role="tablist" aria-label="자막 순서">
+        <button id="order-vi-ko" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b>베트남어 위 · 한국어 아래</b>
+          <small>상대가 한 말이 먼저</small>
+        </button>
+        <button id="order-ko-vi" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b>한국어 위 · 베트남어 아래</b>
+          <small>번역이 먼저</small>
+        </button>
+      </div>
+      <label class="check">
+        <input id="set-mine" type="checkbox" /> 내 한국어 → 베트남어도 안경에 띄우기
+      </label>
+      <p id="lens-note" class="note"></p>
     </section>
 
     <section id="show-card" class="card show" hidden>
@@ -211,9 +247,6 @@
           읽기 속도
           <input id="set-rate" type="range" min="0.5" max="1.5" step="0.1" />
         </label>
-        <label class="check">
-          <input id="set-mine" type="checkbox" /> (고급) 렌즈에 내가 한 말(한국어)도 함께 표시
-        </label>
         <button type="submit" class="primary">저장하고 다시 연결</button>
         <p id="save-note" class="note"></p>
       </form>
@@ -226,8 +259,9 @@
         <div class="lens-body"></div>
       </div>
       <small>
-        렌즈에는 한국어 번역만 나옵니다. 한 줄에 한글 40자 남짓만 들어가서, 베트남어 원문은 폰 화면에만
-        표시합니다. 말하는 도중에는 끝에 … 가 붙은 채로 먼저 올라가고, 문장이 끝나면 정리됩니다.
+        렌즈는 576×288 픽셀이고 한 줄에 한글 40자, 베트남어 55자 남짓이 들어갑니다. 위에서 “원문 + 번역 같이
+        보기”를 켜면 두 줄로, 끄면 한국어 번역만 한 줄로 나옵니다. 말하는 도중에는 번역 줄 끝에 … 가 붙은 채로
+        먼저 올라가고, 문장이 끝나면 정리됩니다.
       </small>
     </details>
 

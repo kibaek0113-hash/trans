@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { Segmenter, SENSITIVITY_RMS, pcmToInt16 } from '../src/vad'
+import {
+  BROADCAST_RMS,
+  Segmenter,
+  SENSITIVITY_RMS,
+  pcmToInt16,
+  scenePreset,
+} from '../src/vad'
 import { startLiveStream } from '../src/stream'
 import type { GeminiResult } from '../src/gemini'
 
@@ -68,6 +74,38 @@ describe('Segmenter', () => {
     feed(s, 250, 900)
     feed(s, 20, 1200)
     expect(strict).toHaveLength(0)
+  })
+
+  it('picks the loudness floor from the listening scene', () => {
+    expect(scenePreset('conversation', 'high').minRms).toBe(SENSITIVITY_RMS.high)
+    expect(scenePreset('conversation', 'low').minRms).toBe(SENSITIVITY_RMS.low)
+    expect(scenePreset('broadcast', 'low').minRms).toBe(BROADCAST_RMS)
+    expect(BROADCAST_RMS).toBeLessThan(SENSITIVITY_RMS.high)
+    expect(scenePreset('broadcast').noiseFactor).toBeLessThan(scenePreset('conversation').noiseFactor)
+  })
+
+  it('keeps a faint TV across the room in broadcast mode only', () => {
+    // A hotel room at amp 20, then a TV at amp 60 — clearer than the room but
+    // far below a voice at the table.
+    const rows = (scene: 'conversation' | 'broadcast') => {
+      const out: Int16Array[] = []
+      const s = new Segmenter((p) => out.push(p), { scene })
+      feed(s, 20, 2000)
+      feed(s, 60, 900)
+      feed(s, 20, 1200)
+      return out
+    }
+    expect(rows('conversation')).toHaveLength(0)
+    expect(rows('broadcast')).toHaveLength(1)
+  })
+
+  it('still ignores short clicks when listening for a broadcast', () => {
+    const out: Int16Array[] = []
+    const s = new Segmenter((p) => out.push(p), { scene: 'broadcast' })
+    feed(s, 20, 500)
+    feed(s, 8000, 50)
+    feed(s, 20, 2000)
+    expect(out).toHaveLength(0)
   })
 
   it('ignores short clicks', () => {

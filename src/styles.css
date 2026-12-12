@@ -182,6 +182,23 @@ button.link {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
 
+/* Lens order is only meaningful while both lines are switched on. */
+.seg[data-off='true'] .seg-btn {
+  opacity: 0.45;
+}
+
+.card.lens-opt .seg {
+  margin: 10px 0;
+}
+
+.card.lens-opt label.check + .seg {
+  margin-top: 10px;
+}
+
+.card.lens-opt .check {
+  font-size: 14px;
+}
+
 /* Big Vietnamese card */
 .show .vi {
   font-size: 28px;

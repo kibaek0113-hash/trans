@@ -9,7 +9,7 @@
 
 import { errorInfo } from './engine'
 import type { GeminiResult } from './gemini'
-import { SAMPLE_RATE, Segmenter, type Sensitivity } from './vad'
+import { SAMPLE_RATE, Segmenter, type ListenScene, type Sensitivity } from './vad'
 
 export type StreamStatus = 'live' | 'error' | 'closed'
 
@@ -37,6 +37,8 @@ export interface LiveStreamOptions {
   hasKey: boolean
   missingKeyMessage?: string
   sensitivity?: Sensitivity
+  /** Conversation or broadcast; broadcast keeps much fainter speech. */
+  scene?: ListenScene
   /** New speech needed before another snapshot is taken. */
   partialMs?: number
   /** Minimum wall-clock gap between two snapshot requests. */
@@ -139,6 +141,7 @@ export function startLiveStream(opts: LiveStreamOptions, h: StreamHandlers): Tra
     },
     {
       sensitivity: opts.sensitivity,
+      scene: opts.scene,
       partialMs: opts.partialMs ?? 1900,
       maxPartials: 8,
       onStart: () => {

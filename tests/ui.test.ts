@@ -14,6 +14,8 @@ import {
   setMicLive,
   setMicSource,
   setMode,
+  setScene,
+  setLensOptions,
   setPauseButton,
   setStatus,
   showGroqChatModel,
@@ -32,6 +34,8 @@ function mount(overrides: Partial<Settings> = {}) {
     onSave: vi.fn(),
     onMode: vi.fn(),
     onMicChange: vi.fn(),
+    onScene: vi.fn(),
+    onLens: vi.fn(),
     onTogglePause: vi.fn(),
     onClear: vi.fn(),
     onSpeak: vi.fn(),
@@ -67,6 +71,57 @@ describe('phone screen', () => {
     setMicSource('phone')
     expect(document.querySelector('#mic-phone')?.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelector('#mic-note')?.textContent).toContain('휴대폰 마이크')
+  })
+
+  it('switches the listening scene with one tap', () => {
+    const { handlers } = mount()
+    expect(document.querySelector('#scene-talk')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#scene-note')?.textContent).toContain('앞사람')
+
+    document.querySelector<HTMLButtonElement>('#scene-tv')!.click()
+    expect(handlers.onScene).toHaveBeenCalledWith('broadcast')
+    expect(document.querySelector('#scene-tv')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#scene-talk')?.getAttribute('aria-selected')).toBe('false')
+    expect(document.querySelector('#scene-note')?.textContent).toContain('TV')
+
+    document.querySelector<HTMLButtonElement>('#scene-talk')!.click()
+    expect(handlers.onScene).toHaveBeenLastCalledWith('conversation')
+    // Already selected: no second restart.
+    const calls = handlers.onScene.mock.calls.length
+    document.querySelector<HTMLButtonElement>('#scene-talk')!.click()
+    expect(handlers.onScene.mock.calls.length).toBe(calls)
+    setScene('broadcast')
+    expect(document.querySelector('#scene-tv')?.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('shows both languages on the lens by default and lets the order be flipped', () => {
+    const { handlers } = mount()
+    expect(document.querySelector<HTMLInputElement>('#set-bilingual')!.checked).toBe(true)
+    expect(document.querySelector('#order-vi-ko')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#lens-note')?.textContent).toContain('베트남어 원문이 먼저')
+
+    document.querySelector<HTMLButtonElement>('#order-ko-vi')!.click()
+    expect(handlers.onLens).toHaveBeenCalledWith(expect.objectContaining({ lensOrder: 'ko-vi' }))
+    expect(document.querySelector('#order-ko-vi')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#lens-note')?.textContent).toContain('한국어 번역이 먼저')
+
+    // Off: one Korean line only, and the order switch dims.
+    document.querySelector<HTMLInputElement>('#set-bilingual')!.checked = false
+    document.querySelector<HTMLInputElement>('#set-bilingual')!.dispatchEvent(new Event('change'))
+    expect(handlers.onLens).toHaveBeenLastCalledWith(expect.objectContaining({ bilingualLens: false }))
+    expect(document.querySelector('#order-seg')?.getAttribute('data-off')).toBe('true')
+    expect(document.querySelector('#lens-note')?.textContent).toContain('한국어 번역만')
+  })
+
+  it('puts my own Korean on the lens with one tap', () => {
+    const { handlers } = mount()
+    const mine = document.querySelector<HTMLInputElement>('#set-mine')!
+    expect(mine.checked).toBe(false)
+    mine.checked = true
+    mine.dispatchEvent(new Event('change'))
+    expect(handlers.onLens).toHaveBeenCalledWith(expect.objectContaining({ showMineOnLens: true }))
+    setLensOptions({ ...DEFAULT_SETTINGS, showMineOnLens: false })
+    expect(mine.checked).toBe(false)
   })
 
   it('shows a live input meter so the mic can be checked visually', () => {
@@ -114,6 +169,10 @@ describe('phone screen', () => {
     expect(saved.livePreview).toBe(false)
     expect(saved.showMineOnLens).toBe(true)
     expect(saved.autoSpeak).toBe(false)
+    // The lens switches live outside the form; saving keeps what they show.
+    expect(saved.bilingualLens).toBe(true)
+    expect(saved.lensOrder).toBe('vi-ko')
+    expect(saved.listenScene).toBe('conversation')
     expect(document.querySelector('#save-note')?.textContent).toContain('저장했습니다')
   })
 
@@ -276,6 +335,8 @@ describe('phone screen', () => {
       onSave: vi.fn(),
       onMode: vi.fn(),
       onMicChange: vi.fn(),
+      onScene: vi.fn(),
+      onLens: vi.fn(),
       onTogglePause: vi.fn(),
       onClear: vi.fn(),
       onSpeak: vi.fn(),

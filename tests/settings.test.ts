@@ -19,6 +19,30 @@ describe('parseSettings', () => {
     expect(DEFAULT_SETTINGS.showMineOnLens).toBe(false)
   })
 
+  it('shows both languages on the lens by default, Vietnamese first', () => {
+    expect(DEFAULT_SETTINGS.bilingualLens).toBe(true)
+    expect(DEFAULT_SETTINGS.lensOrder).toBe('vi-ko')
+    // An install that saved 1.3.1 settings has no bilingual key: it gets the
+    // bilingual lens too, which is what 1.3.2 was asked for.
+    expect(parseSettings(JSON.stringify({ engine: 'groq', groqKey: 'gsk_1' })).bilingualLens).toBe(true)
+  })
+
+  it('keeps a switched-off or reversed lens as saved, and repairs a broken one', () => {
+    expect(parseSettings(JSON.stringify({ bilingualLens: false })).bilingualLens).toBe(false)
+    expect(parseSettings(JSON.stringify({ lensOrder: 'ko-vi' })).lensOrder).toBe('ko-vi')
+    expect(parseSettings(JSON.stringify({ lensOrder: 'vi-ko', bilingualLens: false }))).toMatchObject({
+      bilingualLens: false,
+      lensOrder: 'vi-ko',
+    })
+    expect(parseSettings(JSON.stringify({ lensOrder: 'ko-en' })).lensOrder).toBe('vi-ko')
+  })
+
+  it('starts in conversation mode and keeps broadcast once chosen', () => {
+    expect(DEFAULT_SETTINGS.listenScene).toBe('conversation')
+    expect(parseSettings(JSON.stringify({ listenScene: 'broadcast' })).listenScene).toBe('broadcast')
+    expect(parseSettings(JSON.stringify({ listenScene: 'x' })).listenScene).toBe('conversation')
+  })
+
   it('keeps valid values and repairs invalid ones', () => {
     const s = parseSettings(
       JSON.stringify({

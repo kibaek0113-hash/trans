@@ -25,7 +25,7 @@ import {
 } from './groq'
 import type { Mode, Settings } from './settings'
 import type { StreamHandlers, TranslationStream } from './stream'
-import { SAMPLE_RATE } from './vad'
+import { SAMPLE_RATE, type ListenScene } from './vad'
 
 export const DEEPGRAM_WS_URL = 'wss://api.deepgram.com/v1/listen'
 export const DEEPGRAM_PROJECTS_URL = 'https://api.deepgram.com/v1/projects'
@@ -41,6 +41,16 @@ export const DEEPGRAM_FALLBACK_MODEL = 'nova-2'
 export const DEEPGRAM_ENDPOINTING_MS = 350
 /** A transcript below this confidence is noise, not speech worth translating. */
 export const MIN_CONFIDENCE = 0.45
+/**
+ * Broadcast/distant listening: a TV across the room comes back at 0.2–0.4 even
+ * when the line is clearly Vietnamese, so the floor drops to keep it.
+ */
+export const BROADCAST_MIN_CONFIDENCE = 0.2
+
+/** Confidence floor for a listening scene. */
+export function minConfidenceFor(scene: ListenScene = 'conversation'): number {
+  return scene === 'broadcast' ? BROADCAST_MIN_CONFIDENCE : MIN_CONFIDENCE
+}
 /** At most one in-progress translation request in flight, at least this far apart. */
 export const INTERIM_MIN_GAP_MS = 700
 /** Idle sockets are kept alive instead of being closed by the server. */
@@ -129,12 +139,18 @@ export interface ListenConfig {
 
 /**
  * Vietnamese-only mode asks for the monolingual Vietnamese model, which has the
- * best tone resolution. In "my Korean too" mode the wearer speaks Korean into
- * the same mic, so nova-3 multilingual is asked for with both languages hinted;
- * the transcript's script then tells the two apart.
+ * best tone resolution. When the wearer's Korean also has to be recognised —
+ * "my Korean too" mode, or the advanced switch that prints their Korean on the
+ * lens — nova-3 multilingual is asked for with both languages hinted; the
+ * transcript's script then tells the two apart. Nova-2 has no Vietnamese
+ * monolingual streaming model with `multi`, so it keeps `vi`.
  */
-export function listenConfig(mode: Mode = 'vnOnly', model = DEEPGRAM_MODEL): ListenConfig {
-  if (mode === 'both' && model === DEEPGRAM_MODEL) {
+export function listenConfig(
+  mode: Mode = 'vnOnly',
+  model = DEEPGRAM_MODEL,
+  hearKorean = false,
+): ListenConfig {
+  if ((mode === 'both' || hearKorean) && model === DEEPGRAM_MODEL) {
     return { model, language: 'multi', languageHint: ['vi', 'ko'] }
   }
   return { model, language: 'vi', languageHint: [] }
@@ -215,10 +231,14 @@ export function langOf(text: string): 'vi' | 'ko' {
  * confidence segment and any non-Vietnamese hallucination are dropped here, so
  * they cost no request and never reach the lens.
  */
-export function usableTranscript(text: string, confidence = 1): boolean {
+export function usableTranscript(
+  text: string,
+  confidence = 1,
+  minConfidence = MIN_CONFIDENCE,
+): boolean {
   const t = text.normalize('NFC').trim()
   if (t.length < 2) return false
-  if (confidence < MIN_CONFIDENCE) return false
+  if (confidence < minConfidence) return false
   if (isNoise(t)) return false
   // Hangul passes (the wearer, in both-languages mode); English, Chinese, Thai
   // and "thank you" style filler do not.
@@ -325,6 +345,10 @@ function probeSocket(key: string, makeSocket: SocketFactory, timeoutMs: number):
 export interface DeepgramStreamOptions {
   apiKey: string
   mode?: Mode
+  /** The wearer's own Korean must be recognised too (lens shows their Korean). */
+  hearKorean?: boolean
+  /** Conversation or broadcast: how low a transcript may score and still count. */
+  scene?: ListenScene
   model?: string
   translate: TextTranslator
   livePreview?: boolean
@@ -366,6 +390,7 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
   let paused = false
   let fatal = false
   let livePreview = opts.livePreview !== false
+  const minConf = minConfidenceFor(opts.scene ?? 'conversation')
   let model = opts.model?.trim() || DEEPGRAM_MODEL
   let triedFallbackModel = false
 
@@ -393,7 +418,7 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
   let cooldownUntil = 0
 
   function config(): ListenConfig {
-    return listenConfig(opts.mode ?? 'vnOnly', model)
+    return listenConfig(opts.mode ?? 'vnOnly', model, opts.hearKorean === true)
   }
 
   function sendControl(type: 'KeepAlive' | 'CloseStream' | 'Finalize'): void {
@@ -551,14 +576,14 @@ export function startDeepgramStream(opts: DeepgramStreamOptions, h: StreamHandle
       return
     }
     if (!text || !k) return
-    if (!usableTranscript(text, ev.confidence)) return
+    if (!usableTranscript(text, ev.confidence, minConf)) return
     interim(k, text)
   }
 
   /** Commits a finished segment in speaking order, after its translation. */
   function commitFinal(k: string, text: string, confidence: number): void {
     if (closed || fatal) return
-    const usable = !!text && usableTranscript(text, confidence)
+    const usable = !!text && usableTranscript(text, confidence, minConf)
     const language = usable ? langOf(text) : 'other'
     if (committed.size > 200) committed.clear()
     committed.add(k)

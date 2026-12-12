@@ -15,6 +15,7 @@ import type { GeminiResult } from './gemini'
 import { suggestedChatModel } from './groq'
 import { renderLens } from './lens'
 import { SETTINGS_KEY, parseSettings, type Mode, type MicSource, type Settings } from './settings'
+import type { ListenScene } from './vad'
 import { speakVietnamese, stopSpeaking } from './speech'
 import { startLiveStream, type TranslationStream } from './stream'
 import { Transcript } from './transcript'
@@ -106,6 +107,8 @@ async function renderNow() {
       maxWidth: geo.maxWidth,
       maxLines: geo.maxLines,
       showMine: settings.showMineOnLens,
+      bilingual: settings.bilingualLens,
+      order: settings.lensOrder,
       measure: getTextWidth,
     }) || DEFAULT_BODY
   if (body !== lensBody) {
@@ -126,13 +129,14 @@ function micTag(): string {
 
 function showLive() {
   const eng = engineLabel(settings)
+  const scene = settings.listenScene === 'broadcast' ? ' · 방송' : ''
   // The lens status bar keeps saying how to read it (listening) instead of
   // sitting on "번역 중…" while continuous audio keeps a request in flight; the
   // pending count belongs on the phone.
   if (pendingCount > 0) {
     setStatus('live', `듣는 중 · 번역 중 ${pendingCount} · ${eng}`)
   } else {
-    setStatus('live', `듣는 중 · ${modeTag()} · ${eng} · ${micTag()}`)
+    setStatus('live', `듣는 중 · ${modeTag()}${scene} · ${eng} · ${micTag()}`)
   }
   void showLensStatus(`● 듣는 중  ${modeTag()}`)
 }
@@ -234,6 +238,10 @@ async function start() {
     },
   }
 
+  // My Korean is recognised when it is shown on the lens too, even in
+  // Vietnamese-only mode.
+  const hearKorean = settings.mode === 'both' || settings.showMineOnLens
+
   stream =
     settings.engine === 'deepgram'
       ? startDeepgramStream(
@@ -241,6 +249,8 @@ async function start() {
             apiKey: settings.deepgramKey,
             model: settings.deepgramModel,
             mode: settings.mode,
+            hearKorean: settings.showMineOnLens,
+            scene: settings.listenScene,
             livePreview: settings.livePreview,
             translate: makeTextTranslator(settings),
           },
@@ -250,11 +260,12 @@ async function start() {
           {
             hasKey: true,
             sensitivity: settings.sensitivity,
+            scene: settings.listenScene,
             livePreview: settings.livePreview,
             translate: (pcm, kind) =>
               translateAudio(pcm, settings, {
                 partial: kind === 'interim',
-                allowKorean: settings.mode === 'both',
+                allowKorean: hearKorean,
               }),
           },
           handlers,
@@ -300,6 +311,18 @@ async function applyMicSource(source: MicSource) {
   await stopMic()
   const ok = await startMic()
   if (ok) showLive()
+}
+
+/**
+ * Conversation or broadcast. The loudness floor and the confidence floor are
+ * both built when the stream starts, so this one reconnects (the mic does not
+ * blink: start() only opens it when it is not already on).
+ */
+async function applyScene(scene: ListenScene) {
+  if (settings.listenScene === scene) return
+  settings = { ...settings, listenScene: scene }
+  persist(settings)
+  await start()
 }
 
 // ── Audio in ────────────────────────────────────────────────────────────────
@@ -371,6 +394,18 @@ mountUi(settings, glasses.isReal, {
   },
   onMode: (mode) => void applyMode(mode),
   onMicChange: (source) => void applyMicSource(source),
+  onScene: (scene) => void applyScene(scene),
+  onLens: (next) => {
+    // My Korean has to be recognised, which is a connection setting, so only
+    // that switch reconnects. The bilingual and order switches just redraw.
+    const relearn = next.showMineOnLens !== settings.showMineOnLens
+    settings = next
+    persist(settings)
+    lensBody = ''
+    void renderNow()
+    if (relearn) void start()
+    else if (stream && !paused) showLive()
+  },
   onTogglePause: () => void togglePause(),
   onClear: () => {
     transcript.clear()

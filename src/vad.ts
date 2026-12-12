@@ -8,6 +8,15 @@ export const SAMPLE_RATE = 16000
 /** How easily quiet speech starts an utterance. */
 export type Sensitivity = 'high' | 'normal' | 'low'
 
+/**
+ * Where the Vietnamese comes from, which decides how quiet speech may be and
+ * how much of it is thrown away as noise.
+ * - conversation: someone at the table, a few metres away at most.
+ * - broadcast: a TV, a stage or a guide at the far end of the room — much
+ *   quieter per sample and mixed with the room's own noise.
+ */
+export type ListenScene = 'conversation' | 'broadcast'
+
 /** Absolute RMS floor for each sensitivity. People speak at 150–800 in a room. */
 export const SENSITIVITY_RMS: Record<Sensitivity, number> = {
   high: 120,
@@ -20,6 +29,23 @@ export const SENSITIVITY_FACTOR: Record<Sensitivity, number> = {
   high: 1.8,
   normal: 2.5,
   low: 3.5,
+}
+
+/**
+ * Broadcast/distant speech arrives well under the conversational floor (a TV
+ * across a hotel room measures 60–120 RMS), so the floor drops below it and the
+ * room-noise multiplier barely rises: faint lines are kept, not filtered.
+ */
+export const BROADCAST_RMS = 55
+export const BROADCAST_NOISE_FACTOR = 1.25
+
+/** Loudness floor and noise margin for a scene (sensitivity only tunes conversation). */
+export function scenePreset(
+  scene: ListenScene = 'conversation',
+  sensitivity: Sensitivity = 'high',
+): { minRms: number; noiseFactor: number } {
+  if (scene === 'broadcast') return { minRms: BROADCAST_RMS, noiseFactor: BROADCAST_NOISE_FACTOR }
+  return { minRms: SENSITIVITY_RMS[sensitivity], noiseFactor: SENSITIVITY_FACTOR[sensitivity] }
 }
 
 /**
@@ -47,6 +73,8 @@ export interface VadOptions {
   noiseFactor?: number
   /** Preset for minRms/noiseFactor. Explicit values win over it. */
   sensitivity?: Sensitivity
+  /** Conversation or broadcast: picks the quiet-speech floor. */
+  scene?: ListenScene
   /** While speech continues, emit a snapshot this often. 0 disables it. */
   partialMs?: number
   /** How many snapshots one utterance may produce (rate-limit guard). */
@@ -112,9 +140,9 @@ export class Segmenter {
     this.minSpeech = ms(opts.minSpeechMs ?? 150)
     this.preRoll = ms(opts.preRollMs ?? 300)
     this.maxLen = ms(opts.maxUtteranceMs ?? DEFAULT_MAX_UTTERANCE_MS)
-    const preset = opts.sensitivity ?? 'high'
-    this.minRms = opts.minRms ?? SENSITIVITY_RMS[preset]
-    this.noiseFactor = opts.noiseFactor ?? SENSITIVITY_FACTOR[preset]
+    const preset = scenePreset(opts.scene ?? 'conversation', opts.sensitivity ?? 'high')
+    this.minRms = opts.minRms ?? preset.minRms
+    this.noiseFactor = opts.noiseFactor ?? preset.noiseFactor
     this.partialLen = ms(opts.partialMs ?? 0)
     this.maxPartials = opts.maxPartials ?? 8
     this.onPartial = opts.onPartial

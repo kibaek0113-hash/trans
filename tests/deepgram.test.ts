@@ -16,6 +16,8 @@ import {
   listenConfig,
   makeTextTranslator,
   MIN_CONFIDENCE,
+  BROADCAST_MIN_CONFIDENCE,
+  minConfidenceFor,
   parseDeepgramMessage,
   startDeepgramStream,
   usableTranscript,
@@ -141,6 +143,16 @@ describe('listen URL', () => {
     expect(listenConfig('both', DEEPGRAM_FALLBACK_MODEL).language).toBe('vi')
   })
 
+  it('asks for Korean too when my Korean goes on the lens', () => {
+    expect(listenConfig('vnOnly', DEEPGRAM_MODEL, true)).toEqual({
+      model: DEEPGRAM_MODEL,
+      language: 'multi',
+      languageHint: ['vi', 'ko'],
+    })
+    // Conversation with nothing of mine on the lens stays monolingual.
+    expect(listenConfig('vnOnly', DEEPGRAM_MODEL, false).language).toBe('vi')
+  })
+
   it('carries the key as the token subprotocol a WebView can send', () => {
     expect(authProtocols('dg_KEY')).toEqual(['token', 'dg_KEY'])
   })
@@ -194,6 +206,24 @@ describe('what is worth translating', () => {
     expect(usableTranscript('một hai ba', 1)).toBe(false)
     expect(usableTranscript('Bao nhiêu tiền?', MIN_CONFIDENCE - 0.01)).toBe(false)
     expect(usableTranscript('Bao nhiêu tiền?', MIN_CONFIDENCE)).toBe(true)
+  })
+
+  it('keeps faint broadcast lines that a conversation would throw away', () => {
+    // A TV across the room scores 0.2–0.4 on Deepgram even when the line is
+    // clear Vietnamese: conversation mode drops it, broadcast mode keeps it.
+    expect(usableTranscript('Bao nhiêu tiền?', 0.3)).toBe(false)
+    expect(usableTranscript('Bao nhiêu tiền?', 0.3, minConfidenceFor('broadcast'))).toBe(true)
+    expect(usableTranscript('Bao nhiêu tiền?', BROADCAST_MIN_CONFIDENCE, minConfidenceFor('broadcast'))).toBe(true)
+    expect(usableTranscript('Bao nhiêu tiền?', 0.1, minConfidenceFor('broadcast'))).toBe(false)
+    // Noise rules are unchanged: a faint line still has to be Vietnamese.
+    expect(usableTranscript('thank you', 0.9, minConfidenceFor('broadcast'))).toBe(false)
+  })
+
+  it('has one confidence floor per listening scene', () => {
+    expect(minConfidenceFor()).toBe(MIN_CONFIDENCE)
+    expect(minConfidenceFor('conversation')).toBe(0.45)
+    expect(minConfidenceFor('broadcast')).toBe(0.2)
+    expect(BROADCAST_MIN_CONFIDENCE).toBeLessThan(MIN_CONFIDENCE)
   })
 })
 
@@ -314,6 +344,23 @@ describe('live stream', () => {
     await flush()
     expect(translate).not.toHaveBeenCalled()
     expect(out.finals[0].r).toEqual({ language: 'other', original: 'Cái này', translation: '' })
+    stream.close()
+  })
+
+  it('keeps the same faint line in broadcast mode', async () => {
+    const { stream, sockets, out, translate } = live({ scene: 'broadcast' })
+    sockets[0].open()
+    // A TV across the room: clear Vietnamese, low confidence.
+    sockets[0].message(
+      results('Bao nhiêu tiền?', {
+        is_final: true,
+        speech_final: true,
+        channel: { alternatives: [{ transcript: 'Bao nhiêu tiền?', confidence: 0.3 }] },
+      }),
+    )
+    await flush()
+    expect(translate).toHaveBeenCalledWith('Bao nhiêu tiền?', 'final')
+    expect(out.finals[0].r).toMatchObject({ language: 'vi', translation: '번역:Bao nhiêu tiền?' })
     stream.close()
   })
 
