@@ -143,7 +143,7 @@ function play(item: Item): boolean {
  */
 function arm(utt: SpeechSynthesisUtterance, item: Item) {
   clearWatchdog()
-  const ms = Math.min(20000, Math.max(2500, item.text.length * 110)) / item.rate + 1200
+  const ms = Math.min(30000, Math.max(4000, item.text.length * 260)) / item.rate + 1500
   watchdog = setTimeout(() => finish(utt), ms)
 }
 
