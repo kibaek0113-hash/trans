@@ -712,6 +712,7 @@ async function translatePhotoNow(dataUrl: string): Promise<boolean> {
     showPhotoResult(r.source, r.korean)
     setPhotoStatus(`${r.provider === 'groq' ? 'Groq' : 'Gemini'} · 완료`, 'ok')
     scheduleRender()
+    leaveRelayLens()
     return true
   } catch (e) {
     // The photo card carries the provider's own status and message: a short
@@ -765,6 +766,7 @@ function stopRelayWait(note?: string, kind: 'ok' | 'error' = 'ok'): void {
   if (wasOpen) void disarmRelay(settings.relayUrl, settings.relayToken)
   setRelayNote(note ?? '', kind)
   if (note) setPhotoStatus(kind === 'error' ? '중계 실패' : '중계 대기 끝', kind === 'error' ? 'error' : 'idle')
+  leaveRelayLens()
 }
 
 /** What the lens says while the phone is in a pocket and the room is open. */
@@ -881,6 +883,16 @@ function remainingTag(): string {
   const mm = Math.floor(rounded / 60)
   const ss = String(rounded % 60).padStart(2, '0')
   return `${mm}:${ss}`
+}
+
+/**
+ * The relay wait owned the lens status line ("📡 사진 대기 2:00"), so once it is
+ * over — cancelled, answered by a photo — the line has to stop saying so.
+ */
+function leaveRelayLens(): void {
+  if (!lensStatus.includes('📡')) return
+  if (stream && !paused) showLive()
+  else void showLensStatus(paused ? '일시정지 · 탭하면 다시 시작' : '○ 대기 · 탭하면 시작')
 }
 
 // ── Leaving and returning to the screen ────────────────────────────────
@@ -1043,6 +1055,7 @@ mountUi(settings, glasses.isReal, {
     else {
       stopRelayWait('중계 대기를 그쳤습니다. 폰 카메라로 찍어도 됩니다.')
       void renderNow()
+      leaveRelayLens()
     }
   },
   onRelayCheck: (url, token) => {
