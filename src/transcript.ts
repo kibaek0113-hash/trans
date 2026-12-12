@@ -69,6 +69,12 @@ export class Transcript {
     if (existing) {
       this.live.delete(key)
       if (!o && !t) {
+        // The finished answer says there was nothing, but the wearer already
+        // read the provisional translation: keep it rather than make it vanish.
+        if (existing.translation) {
+          existing.live = false
+          return existing
+        }
         this.remove(existing)
         return null
       }

@@ -118,9 +118,17 @@ describe('Transcript', () => {
     expect(t.view()[0].translation).toBe('이거 얼마예요?')
   })
 
-  it('removes the provisional entry when the final answer is empty', () => {
+  it('keeps what the wearer already read when the final answer is empty', () => {
     const t = new Transcript()
     t.setLive('u1', 'vi', 'cảm ơn', '감사합니다')
+    expect(t.commit('u1', 'other', '', '')?.translation).toBe('감사합니다')
+    expect(t.view()).toHaveLength(1)
+    expect(t.view()[0].live).toBe(false)
+  })
+
+  it('removes a provisional entry that never had a translation', () => {
+    const t = new Transcript()
+    t.setLive('u1', 'vi', 'Xin', '')
     expect(t.commit('u1', 'other', '', '')).toBeNull()
     expect(t.view()).toHaveLength(0)
   })

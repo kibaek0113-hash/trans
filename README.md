@@ -81,7 +81,7 @@ Even 앱이 휴대폰 마이크를 열어 주지 않으면 앱이 자동으로 W
 ```bash
 npm install
 npm run dev        # http://localhost:5173 (브라우저 미리보기 가능)
-npm test           # 95개 단위 테스트
+npm test           # 97개 단위 테스트
 npm run build      # dist/ (상대 경로 base './')
 ```
 
