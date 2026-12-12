@@ -41,7 +41,7 @@ import {
   type Settings,
 } from './settings'
 import type { ListenScene } from './vad'
-import { TTS_SAMPLES, isSpeaking, speak, speechAvailable, stopSpeaking, testSpeak } from './tts'
+import { TTS_SAMPLES, isSpeaking, speak, stopSpeaking, testSpeak } from './tts'
 import { translatePhoto } from './vision'
 import { startLiveStream, type TranslationStream } from './stream'
 import { Transcript } from './transcript'
@@ -358,20 +358,25 @@ function watchLocalVoice(): void {
  * glasses double tap do. With a webhook saved the signal is always sent — an
  * extra stop is harmless, a missing one is a voice that will not shut up.
  */
-function stopVoice(keepWebhook = false): void {
+function stopVoice(keepWebhook = false, force = false): void {
   if (keepWebhook && webhookSpeaking) return
+  const wasWebhook = webhookSpeaking
+  const wasLocal = isSpeaking()
   stopSpeaking()
   if (localVoiceWatch) {
     clearInterval(localVoiceWatch)
     localVoiceWatch = null
   }
   voiceEpoch += 1
-  const wasWebhook = webhookSpeaking
   webhookSpeaking = false
   clearWebhookTimer()
   setVoiceReading(false)
   const hook = voiceHook()
-  if (hook && (wasWebhook || !speechAvailable())) void sendStopWebhook(hook)
+  // `force` is a real 정지: MacroDroid never reports that it finished, so the
+  // signal goes out even if this side's estimate already ran out. Otherwise it
+  // goes out only when a line was really being read — locking the phone must not
+  // post a stop for nothing.
+  if (hook && (force || wasWebhook || wasLocal)) void sendStopWebhook(hook)
 }
 
 // ── Results ─────────────────────────────────────────────────────────────────
@@ -969,7 +974,7 @@ glasses.onInput((input) => {
     // is out of reach), locally or by posting `__STOP__` to MacroDroid. It used
     // to close the app, which a mistimed double tap on a moving street did
     // easily. A single tap still pauses or extends the relay.
-    stopVoice()
+    stopVoice(false, true)
   } else if (input === 'foregroundExit') {
     onScreenHidden()
   } else if (input === 'foregroundEnter') {
@@ -1048,7 +1053,7 @@ mountUi(settings, glasses.isReal, {
       watchLocalVoice()
     }
   },
-  onStopVoice: () => stopVoice(),
+  onStopVoice: () => stopVoice(false, true),
   onRatesRefresh: () => void loadRates(true),
   onRelay: (on) => {
     if (on) void startRelayWait()
