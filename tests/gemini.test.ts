@@ -136,4 +136,11 @@ describe('describeGeminiError', () => {
     expect(describeGeminiError(429, '').fatal).toBe(false)
     expect(describeGeminiError(500, 'boom').message).toContain('500')
   })
+
+  it('sends a geo-blocked user to the Groq engine', () => {
+    const err = describeGeminiError(400, 'User location is not supported for the API use.')
+    expect(err.fatal).toBe(true)
+    expect(err.message).toContain('Groq')
+    expect(err.message).toContain('베트남')
+  })
 })

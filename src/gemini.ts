@@ -131,6 +131,14 @@ export function parseResponse(json: unknown): GeminiResult {
 }
 
 export function describeGeminiError(status: number, message: string): GeminiError {
+  // Vietnam is outside Gemini's supported regions; this is not a key problem,
+  // so point the wearer at the engine that does work there.
+  if (/User location is not supported|location is not supported/i.test(message)) {
+    return new GeminiError(
+      'Gemini가 이 지역(베트남)에서는 막혀 있습니다. 설정에서 엔진을 Groq으로 바꾸고 무료 Groq 키를 넣으세요.',
+      true,
+    )
+  }
   if (/API key not valid|API_KEY_INVALID|API key expired/i.test(message) || status === 401 || status === 403) {
     return new GeminiError('Gemini API 키가 올바르지 않습니다. 설정에서 키를 확인하세요.', true)
   }
