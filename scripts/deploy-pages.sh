@@ -14,10 +14,15 @@ npm run build
 
 # Pack the Even Hub bundle from a clean copy of dist (so an old .ehpk inside
 # dist is never packed into the new one).
-PACK_TMP="$(mktemp -d)"
+PACK_TMP="$ROOT/.pack"
+rm -rf "$PACK_TMP"
+mkdir -p "$PACK_TMP"
 cp -r dist/. "$PACK_TMP/"
 mkdir -p downloads
-npx --yes @evenrealities/evenhub-cli@0.3.1 pack app.json "$PACK_TMP" -o downloads/vn-only-trans.ehpk
+# Pack outside downloads/, then copy in: writing the .ehpk straight into
+# downloads/ has silently kept an older file on this machine.
+npx --yes @evenrealities/evenhub-cli@0.3.1 pack app.json "$PACK_TMP" -o "$ROOT/vn-only-trans.ehpk"
+cp -f "$ROOT/vn-only-trans.ehpk" downloads/vn-only-trans.ehpk
 rm -rf "$PACK_TMP"
 
 git add -A
