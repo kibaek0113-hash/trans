@@ -424,7 +424,10 @@ mountUi(settings, glasses.isReal, {
     setPhotoStatus('번역 중…', 'busy')
     translatePhoto(dataUrl, settings)
       .then((r) => {
-        transcript.add('vi', r.source, r.korean)
+        // Korean only on the lens: a menu of eight items plus its Vietnamese
+        // original would not fit, and the Korean is what the wearer reads. The
+        // photo card under the button keeps the Vietnamese for reference.
+        transcript.add('vi', '', r.korean)
         showPhotoResult(r.source, r.korean)
         setPhotoStatus(`${r.provider === 'groq' ? 'Groq' : 'Gemini'} · 완료`, 'ok')
         scheduleRender()

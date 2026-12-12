@@ -44,7 +44,7 @@ The photo shows Vietnamese text: a restaurant menu, a shop sign, a label, a tick
 Read the Vietnamese text and answer with ONE JSON object, nothing else:
 {"source":"...","korean":"..."}
 
-- "source": the Vietnamese text exactly as printed, keeping diacritics, prices and numbers. Put each menu item, sign line or sentence on its own line. Skip text that is too blurry to read, logos and decorative letters.
+- "source": the Vietnamese text exactly as printed, keeping diacritics, prices and numbers. Put each menu item, sign line or sentence on its own line. At most 8 lines: if the photo has more text, keep the 8 lines a traveler needs most (main dishes with prices, warnings, opening hours). Skip text that is too blurry to read, logos and decorative letters.
 - "korean": the Korean translation of each source line, in the same order and on the same line, so a Korean reader can match them one to one. For a menu write "음식 이름 — 가격" using the price as printed (e.g. "Pho bo — 50,000동"). Keep it short: this is read on a tiny lens. No commentary, no romanization, no notes.
 - If the photo has no readable Vietnamese text, answer {"source":"","korean":""}.
 - Never answer in English. Translate into natural Korean.`
