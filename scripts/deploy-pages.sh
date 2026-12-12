@@ -22,8 +22,18 @@ mkdir -p downloads
 # Pack outside downloads/, then copy in: writing the .ehpk straight into
 # downloads/ has silently kept an older file on this machine.
 npx --yes @evenrealities/evenhub-cli@0.3.1 pack app.json "$PACK_TMP" -o "$ROOT/vn-only-trans.ehpk"
-cp -f "$ROOT/vn-only-trans.ehpk" downloads/vn-only-trans.ehpk
 rm -rf "$PACK_TMP"
+# downloads/ has silently kept an older copy on this machine, so replace it and
+# prove the bytes match before deploying.
+for _ in 1 2 3; do
+  rm -f downloads/vn-only-trans.ehpk
+  cp "$ROOT/vn-only-trans.ehpk" downloads/vn-only-trans.ehpk
+  sync
+  [ "$(md5sum <"$ROOT/vn-only-trans.ehpk")" = "$(md5sum <"downloads/vn-only-trans.ehpk")" ] && break
+  sleep 1
+done
+[ "$(md5sum <"$ROOT/vn-only-trans.ehpk")" = "$(md5sum <"downloads/vn-only-trans.ehpk")" ] ||
+  { echo "downloads/vn-only-trans.ehpk did not update" >&2; exit 1; }
 
 git add -A
 git diff --cached --quiet || git commit -m "build: $(date -u +%FT%TZ)"
