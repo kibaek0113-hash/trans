@@ -1,7 +1,7 @@
-// Phone screen: mode switch, the "show the Vietnamese to the other person"
-// card, the conversation log, settings and the lens preview.
+// Phone screen: the mic switch, the mode switch, the "show the Vietnamese to
+// the other person" card, the conversation log, settings and the lens preview.
 
-import type { MicSource, Mode, Settings } from './settings'
+import type { Engine, MicSource, Mode, Settings } from './settings'
 import type { Utterance } from './transcript'
 import { hasVietnameseVoice, speechAvailable } from './speech'
 
@@ -10,16 +10,23 @@ export type StatusKind = 'idle' | 'connecting' | 'live' | 'paused' | 'error'
 export interface UiHandlers {
   onSave: (s: Settings) => void
   onMode: (m: Mode) => void
+  onMicChange: (m: MicSource) => void
   onTogglePause: () => void
   onClear: () => void
   onSpeak: () => void
-  onCheckKey: (apiKey: string, model: string) => void
+  onCheckKey: (key: string, engine: Engine, model: string) => void
 }
 
 const MODE_DESC: Record<Mode, string> = {
   vnOnly:
     '베트남어로 들린 말만 한국어로 바꿔 안경에 띄웁니다. 내가 한 한국어, 영어, 주변 소리는 안경에 나오지 않습니다.',
   both: '베트남어는 그대로 안경에, 내가 한 한국어는 베트남어로 바꿔 폰 화면에 크게 보여줍니다.',
+}
+
+const MIC_DESC: Record<MicSource, string> = {
+  phone: '휴대폰 마이크로 듣습니다. 폰을 상대 쪽으로 향하게 하세요. 인식률이 가장 좋습니다.',
+  glasses: '안경 마이크로 듣습니다. 조용한 곳에서는 편하지만 시끄러운 길에서는 잘 안 들립니다.',
+  browser: '이 기기의 마이크로 듣습니다.',
 }
 
 const WHO: Record<Utterance['lang'], string> = {
@@ -33,6 +40,7 @@ const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as
 let handlers: UiHandlers
 let current: Settings
 let latestVi = ''
+let micActive = false
 
 export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): void {
   handlers = h
@@ -46,6 +54,8 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   }
   fillSettings(settings, isReal)
   setMode(settings.mode)
+  setMicSource(settings.micSource)
+  showEngineFields(settings.engine)
 
   $('#pause-btn').addEventListener('click', () => handlers.onTogglePause())
   $('#clear-btn').addEventListener('click', () => handlers.onClear())
@@ -54,6 +64,8 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   $('#big-view').addEventListener('click', () => ($('#big-view').hidden = true))
   $('#mode-vn').addEventListener('click', () => chooseMode('vnOnly'))
   $('#mode-both').addEventListener('click', () => chooseMode('both'))
+  $('#mic-phone').addEventListener('click', () => chooseMic('phone'))
+  $('#mic-glasses').addEventListener('click', () => chooseMic('glasses'))
 
   document.querySelectorAll<HTMLButtonElement>('.key-toggle').forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -62,22 +74,37 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     }),
   )
 
+  $<HTMLSelectElement>('#set-engine').addEventListener('change', (e) => {
+    showEngineFields((e.target as HTMLSelectElement).value as Engine)
+  })
+
+  $('#groq-check-btn').addEventListener('click', () => {
+    handlers.onCheckKey($<HTMLInputElement>('#set-groq-key').value.trim(), 'groq', groqSttValue())
+  })
+
   $('#check-btn').addEventListener('click', () => {
-    handlers.onCheckKey($<HTMLInputElement>('#set-key').value.trim(), modelValue())
+    handlers.onCheckKey($<HTMLInputElement>('#set-key').value.trim(), 'gemini', modelValue())
   })
 
   $('#settings-form').addEventListener('submit', (e) => {
     e.preventDefault()
     const next: Settings = {
       ...current,
+      engine: $<HTMLSelectElement>('#set-engine').value as Engine,
+      groqKey: $<HTMLInputElement>('#set-groq-key').value.trim(),
+      groqSttModel: groqSttValue(),
+      groqChatModel: $<HTMLInputElement>('#set-groq-chat').value.trim() || current.groqChatModel,
       geminiKey: $<HTMLInputElement>('#set-key').value.trim(),
       geminiModel: modelValue(),
       micSource: micSel.value as MicSource,
+      sensitivity: $<HTMLSelectElement>('#set-sensitivity').value as Settings['sensitivity'],
+      livePreview: $<HTMLInputElement>('#set-live').checked,
       showMineOnLens: $<HTMLInputElement>('#set-mine').checked,
       autoSpeak: $<HTMLInputElement>('#set-speak').checked,
       speechRate: Number($<HTMLInputElement>('#set-rate').value) || current.speechRate,
     }
     current = next
+    setMicSource(next.micSource)
     handlers.onSave(next)
     flash('#save-note', '저장했습니다. 다시 연결합니다.')
   })
@@ -95,11 +122,21 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
     window.speechSynthesis.addEventListener?.('voiceschanged', check)
   }
 
-  if (!settings.geminiKey) $<HTMLDetailsElement>('#settings-box').open = true
+  if (!settings.groqKey && !settings.geminiKey) $<HTMLDetailsElement>('#settings-box').open = true
+  setMicLevel(0)
 }
 
 function modelValue(): string {
   return $<HTMLInputElement>('#set-model').value.trim() || current.geminiModel
+}
+
+function groqSttValue(): string {
+  return $<HTMLInputElement>('#set-groq-stt').value.trim() || current.groqSttModel
+}
+
+function showEngineFields(engine: Engine): void {
+  $('#groq-fields').hidden = engine !== 'groq'
+  $('#gemini-fields').hidden = engine !== 'gemini'
 }
 
 function chooseMode(mode: Mode) {
@@ -109,6 +146,13 @@ function chooseMode(mode: Mode) {
   handlers.onMode(mode)
 }
 
+function chooseMic(source: MicSource) {
+  if (current.micSource === source) return
+  current = { ...current, micSource: source }
+  setMicSource(source)
+  handlers.onMicChange(source)
+}
+
 export function setMode(mode: Mode): void {
   $('#mode-vn').setAttribute('aria-selected', String(mode === 'vnOnly'))
   $('#mode-both').setAttribute('aria-selected', String(mode === 'both'))
@@ -116,10 +160,61 @@ export function setMode(mode: Mode): void {
   $('#show-card').hidden = mode !== 'both'
 }
 
+/** Reflects the chosen microphone in the big switch at the top. */
+export function setMicSource(source: MicSource): void {
+  $('#mic-phone').setAttribute('aria-selected', String(source !== 'glasses'))
+  $('#mic-glasses').setAttribute('aria-selected', String(source === 'glasses'))
+  $('#mic-note').textContent = MIC_DESC[source]
+}
+
+/** Live input bar: proves at a glance whether the mic hears anything. */
+export function setMicLevel(rms: number): void {
+  const fill = document.getElementById('meter-fill')
+  if (!fill) return
+  const pct = Math.min(100, Math.round(Math.sqrt(Math.max(0, rms) / 4000) * 100))
+  fill.style.width = `${pct}%`
+  fill.dataset.level = pct >= 18 ? 'loud' : pct >= 4 ? 'soft' : 'quiet'
+  const pill = document.getElementById('mic-live')
+  if (!pill) return
+  if (!micActive) {
+    pill.textContent = '대기'
+    pill.dataset.kind = 'idle'
+    return
+  }
+  if (rms >= 60) {
+    pill.textContent = '● 소리 들어옴'
+    pill.dataset.kind = 'on'
+  } else {
+    pill.textContent = '소리 없음'
+    pill.dataset.kind = 'off'
+  }
+}
+
+/** Says which microphone route is really delivering audio. */
+export function setMicLive(active: boolean, note?: string): void {
+  micActive = active
+  if (note !== undefined) $('#mic-note').textContent = note
+  if (!active) {
+    setMicLevel(0)
+    return
+  }
+  const pill = document.getElementById('mic-live')
+  if (pill) {
+    pill.textContent = '마이크 켜짐'
+    pill.dataset.kind = 'on'
+  }
+}
+
 function fillSettings(s: Settings, isReal: boolean) {
+  $<HTMLSelectElement>('#set-engine').value = s.engine
+  $<HTMLInputElement>('#set-groq-key').value = s.groqKey
+  $<HTMLInputElement>('#set-groq-stt').value = s.groqSttModel
+  $<HTMLInputElement>('#set-groq-chat').value = s.groqChatModel
   $<HTMLInputElement>('#set-key').value = s.geminiKey
   $<HTMLInputElement>('#set-model').value = s.geminiModel
   $<HTMLSelectElement>('#set-mic').value = isReal ? (s.micSource === 'phone' ? 'phone' : 'glasses') : 'browser'
+  $<HTMLSelectElement>('#set-sensitivity').value = s.sensitivity
+  $<HTMLInputElement>('#set-live').checked = s.livePreview
   $<HTMLInputElement>('#set-mine').checked = s.showMineOnLens
   $<HTMLInputElement>('#set-speak').checked = s.autoSpeak
   $<HTMLInputElement>('#set-rate').value = String(s.speechRate)
@@ -133,9 +228,9 @@ function flash(sel: string, text: string) {
   }, 3000)
 }
 
-/** Result of the "check key" button. */
-export function showKeyCheck(text: string, kind: 'ok' | 'error' | 'busy'): void {
-  const el = $('#check-note')
+/** Result of a "check key" button. */
+export function showKeyCheck(text: string, kind: 'ok' | 'error' | 'busy', engine: Engine = 'groq'): void {
+  const el = $(engine === 'gemini' ? '#check-note' : '#groq-check-note')
   el.textContent = text
   el.dataset.kind = kind
 }
@@ -168,11 +263,11 @@ function openBig() {
 
 function bubble(u: Utterance): HTMLElement {
   const el = document.createElement('div')
-  el.className = `bubble ${u.lang === 'vi' ? 'them' : u.lang === 'ko' ? 'me' : 'ignored'}`
+  el.className = `bubble ${u.lang === 'vi' ? 'them' : u.lang === 'ko' ? 'me' : 'ignored'}${u.live ? ' live' : ''}`
   const who = document.createElement('div')
   who.className = 'who'
   const time = new Date(u.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
-  who.textContent = `${WHO[u.lang]}  ${time}`
+  who.textContent = `${WHO[u.lang]}  ${time}${u.live ? ' · 번역 중' : ''}`
   const main = document.createElement('div')
   main.className = 'main'
   const sub = document.createElement('div')

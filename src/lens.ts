@@ -44,8 +44,13 @@ function entries(list: Utterance[], showMine: boolean): Entry[] {
   for (const u of list) {
     if (u.lang === 'vi') {
       const text = sanitizeLensText(u.translation)
-      if (!text) continue
-      out.push({ text })
+      // Still being spoken: show the provisional Korean with a trailing ellipsis
+      // so the wearer knows more is coming.
+      if (!text) {
+        if (u.live) out.push({ text: WAITING })
+        continue
+      }
+      out.push({ text: u.live ? `${text} ${WAITING}` : text })
     } else if (u.lang === 'ko' && showMine) {
       const text = sanitizeLensText(u.original)
       if (!text) continue

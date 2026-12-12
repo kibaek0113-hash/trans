@@ -214,6 +214,68 @@ button.link {
   margin: 0 0 12px;
 }
 
+/* Mic switch + live level bar */
+.card.mic {
+  border-color: #3b5a48;
+}
+
+.pill {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.pill[data-kind='on'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.pill[data-kind='off'] {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.meter {
+  height: 14px;
+  border-radius: 999px;
+  background: #0b100e;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  margin: 10px 0 2px;
+}
+
+#meter-fill {
+  height: 100%;
+  width: 0;
+  background: #2f6b46;
+  transition: width 80ms linear, background 120ms linear;
+}
+
+#meter-fill[data-level='soft'] {
+  background: var(--warn);
+}
+
+#meter-fill[data-level='loud'] {
+  background: var(--accent);
+}
+
+.bubble.live {
+  border: 1px dashed var(--accent);
+  opacity: 0.92;
+}
+
+details.sub {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+details.sub summary {
+  font-size: 13px;
+  color: var(--muted);
+}
+
 #log {
   max-height: 46vh;
   overflow-y: auto;

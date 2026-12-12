@@ -20,6 +20,25 @@
       미리보기를 한 번 누르면 안경 탭, 두 번 누르면 두 번 탭과 같습니다.
     </p>
 
+    <section class="card mic">
+      <div class="row between">
+        <h2>마이크</h2>
+        <span id="mic-live" class="pill">대기</span>
+      </div>
+      <div class="seg" role="tablist" aria-label="마이크 선택">
+        <button id="mic-phone" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b>휴대폰 마이크</b>
+          <small>인식률 추천 · 폰을 상대 쪽으로</small>
+        </button>
+        <button id="mic-glasses" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b>안경 마이크 (G2)</b>
+          <small>시끄러운 곳에서는 약함</small>
+        </button>
+      </div>
+      <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
+      <p id="mic-note" class="note">말해 보세요. 막대가 움직이면 마이크가 소리를 받고 있습니다.</p>
+    </section>
+
     <section class="card">
       <h2>안경에 띄울 말</h2>
       <div class="seg" role="tablist" aria-label="번역 모드">
@@ -56,40 +75,98 @@
     </section>
 
     <details id="settings-box" class="card">
-      <summary>설정 · Gemini API 키</summary>
+      <summary>설정 · 번역 엔진과 API 키</summary>
       <form id="settings-form">
         <label>
-          Gemini API 키
-          <span class="field">
-            <input
-              id="set-key"
-              type="password"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="AIza… (aistudio.google.com/apikey)"
-            />
-            <button type="button" class="link key-toggle" data-for="set-key">보기</button>
-          </span>
+          번역 엔진
+          <select id="set-engine">
+            <option value="groq">Groq (무료 · 지역제한 없음, 추천)</option>
+            <option value="gemini">Gemini (무료)</option>
+          </select>
           <small>
-            구글 계정으로 <b>aistudio.google.com/apikey</b> 에 들어가 “API 키 만들기”를 누르면 무료로 받을 수 있습니다.
-            키는 이 기기에만 저장되고 안경·서버로 보내지 않습니다.
+            Groq은 베트남에서도 그대로 됩니다(구글 Gemini는 “User location is not supported”가 뜰 수 있음).
+            엔진마다 그 서비스의 무료 키 하나만 있으면 됩니다.
           </small>
         </label>
-        <div class="row">
-          <button id="check-btn" type="button" class="ghost">키 확인</button>
-          <span id="check-note" class="note inline"></span>
+
+        <div id="groq-fields">
+          <label>
+            Groq API 키
+            <span class="field">
+              <input
+                id="set-groq-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="gsk_… (console.groq.com/keys)"
+              />
+              <button type="button" class="link key-toggle" data-for="set-groq-key">보기</button>
+            </span>
+            <small>
+              <b>console.groq.com/keys</b> 에서 구글 계정으로 로그인 → “Create API Key”. 카드 등록 없이 무료이고
+              베트남에서도 됩니다. 키는 이 기기에만 저장됩니다.
+            </small>
+          </label>
+          <div class="row">
+            <button id="groq-check-btn" type="button" class="ghost">Groq 키 확인</button>
+            <span id="groq-check-note" class="note inline"></span>
+          </div>
+          <details class="sub">
+            <summary>Groq 모델 (보통 그대로)</summary>
+            <label>
+              음성인식 모델
+              <input id="set-groq-stt" type="text" autocomplete="off" spellcheck="false" />
+            </label>
+            <label>
+              번역 모델
+              <input id="set-groq-chat" type="text" autocomplete="off" spellcheck="false" />
+              <small>더 빠르게: <code>llama-3.1-8b-instant</code> · 더 정확하게: <code>llama-3.3-70b-versatile</code></small>
+            </label>
+          </details>
         </div>
-        <label>
-          Gemini 모델
-          <input id="set-model" type="text" autocomplete="off" spellcheck="false" />
-          <small>보통은 바꿀 필요가 없습니다. 무료 한도가 걸리면 이 이름만 바꿔 보세요.</small>
-        </label>
+
+        <div id="gemini-fields">
+          <label>
+            Gemini API 키
+            <span class="field">
+              <input
+                id="set-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="AIza… (aistudio.google.com/apikey)"
+              />
+              <button type="button" class="link key-toggle" data-for="set-key">보기</button>
+            </span>
+            <small>구글 계정으로 <b>aistudio.google.com/apikey</b> 에서 무료로 받습니다. 베트남에서는 막힐 수 있습니다.</small>
+          </label>
+          <div class="row">
+            <button id="check-btn" type="button" class="ghost">Gemini 키 확인</button>
+            <span id="check-note" class="note inline"></span>
+          </div>
+          <label>
+            Gemini 모델
+            <input id="set-model" type="text" autocomplete="off" spellcheck="false" />
+          </label>
+        </div>
+
         <label>
           마이크
           <select id="set-mic">
-            <option value="glasses">안경 마이크 (권장)</option>
-            <option value="phone">휴대폰 마이크</option>
+            <option value="phone">휴대폰 마이크 (인식률 추천)</option>
+            <option value="glasses">안경 마이크 (G2)</option>
           </select>
+        </label>
+        <label>
+          마이크 민감도
+          <select id="set-sensitivity">
+            <option value="high">높음 (기본 · 작은 소리도 잡음)</option>
+            <option value="normal">보통</option>
+            <option value="low">낮음 (시끄러운 곳)</option>
+          </select>
+        </label>
+        <label class="check">
+          <input id="set-live" type="checkbox" /> 동시통역처럼 말하는 도중에도 자막 갱신 (약 2초마다)
         </label>
         <label class="check"><input id="set-speak" type="checkbox" /> 내 말의 베트남어 번역을 자동으로 읽어주기</label>
         <label>
@@ -112,7 +189,7 @@
       </div>
       <small>
         렌즈에는 한국어 번역만 나옵니다. 한 줄에 한글 40자 남짓만 들어가서, 베트남어 원문은 폰 화면에만
-        표시합니다.
+        표시합니다. 말하는 도중에는 끝에 … 가 붙은 채로 먼저 올라가고, 문장이 끝나면 정리됩니다.
       </small>
     </details>
 

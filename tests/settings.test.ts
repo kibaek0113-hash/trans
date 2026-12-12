@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS, parseSettings } from '../src/settings'
-import { floatToPcm16 } from '../src/glasses'
+import { resample, floatToPcm16, toPcmBytes } from '../src/glasses'
 import { Transcript } from '../src/transcript'
 
 describe('parseSettings', () => {
@@ -8,17 +8,50 @@ describe('parseSettings', () => {
     expect(parseSettings('')).toEqual(DEFAULT_SETTINGS)
     expect(parseSettings('{not json')).toEqual(DEFAULT_SETTINGS)
   })
-  it('defaults to the lens-filtering mode with an empty key', () => {
+
+  it('defaults to Groq, the phone mic and a sensitive VAD', () => {
+    expect(DEFAULT_SETTINGS.engine).toBe('groq')
+    expect(DEFAULT_SETTINGS.micSource).toBe('phone')
+    expect(DEFAULT_SETTINGS.sensitivity).toBe('high')
+    expect(DEFAULT_SETTINGS.livePreview).toBe(true)
     expect(DEFAULT_SETTINGS.mode).toBe('vnOnly')
-    expect(DEFAULT_SETTINGS.geminiKey).toBe('')
+    expect(DEFAULT_SETTINGS.groqKey).toBe('')
     expect(DEFAULT_SETTINGS.showMineOnLens).toBe(false)
   })
+
   it('keeps valid values and repairs invalid ones', () => {
-    const s = parseSettings(JSON.stringify({ geminiKey: ' abc ', mode: 'x', micSource: 'x', speechRate: 9 }))
+    const s = parseSettings(
+      JSON.stringify({
+        engine: 'x',
+        geminiKey: ' abc ',
+        groqKey: ' gsk_1 ',
+        mode: 'x',
+        micSource: 'x',
+        sensitivity: 'x',
+        speechRate: 9,
+      }),
+    )
+    expect(s.engine).toBe('groq')
     expect(s.geminiKey).toBe('abc')
+    expect(s.groqKey).toBe('gsk_1')
     expect(s.mode).toBe('vnOnly')
-    expect(s.micSource).toBe('glasses')
+    expect(s.micSource).toBe('phone')
+    expect(s.sensitivity).toBe('high')
     expect(s.speechRate).toBe(DEFAULT_SETTINGS.speechRate)
+  })
+
+  it('migrates settings saved by the old Gemini-only build', () => {
+    // No engine field at all, glasses mic chosen, only a Gemini key present.
+    const s = parseSettings(JSON.stringify({ geminiKey: 'AIza_old', micSource: 'glasses', mode: 'both' }))
+    expect(s.engine).toBe('gemini')
+    expect(s.geminiKey).toBe('AIza_old')
+    expect(s.micSource).toBe('phone')
+    expect(s.mode).toBe('both')
+  })
+
+  it('does not leave Groq selected with no key when a Gemini key exists', () => {
+    const s = parseSettings(JSON.stringify({ engine: 'groq', groqKey: '', geminiKey: 'AIza_1' }))
+    expect(s.engine).toBe('gemini')
   })
 })
 
@@ -27,6 +60,24 @@ describe('floatToPcm16', () => {
     const out = floatToPcm16(new Float32Array([0, 1, -1]))
     const v = new DataView(out.buffer)
     expect([v.getInt16(0, true), v.getInt16(2, true), v.getInt16(4, true)]).toEqual([0, 32767, -32768])
+  })
+})
+
+describe('resample', () => {
+  it('halves the sample count when the WebView gives 32 kHz', () => {
+    const input = new Float32Array(32).fill(0.5)
+    expect(resample(input, 32000, 16000)).toHaveLength(16)
+    expect(resample(input, 16000, 16000)).toBe(input)
+  })
+})
+
+describe('toPcmBytes', () => {
+  it('accepts the shapes a host may send', () => {
+    expect(toPcmBytes(new Uint8Array([1, 2]))).toEqual(new Uint8Array([1, 2]))
+    expect(toPcmBytes([1, 2])).toEqual(new Uint8Array([1, 2]))
+    expect(toPcmBytes(new Uint8Array([1, 2]).buffer)).toEqual(new Uint8Array([1, 2]))
+    expect(toPcmBytes('AQI=')).toEqual(new Uint8Array([1, 2]))
+    expect(toPcmBytes(null)).toBeNull()
   })
 })
 
@@ -52,5 +103,33 @@ describe('Transcript', () => {
     for (let i = 0; i < 250; i++) t.add('vi', `c${i}`, `문장${i}`)
     expect(t.view()).toHaveLength(200)
     expect(t.view()[0].translation).toBe('문장50')
+  })
+
+  it('updates one entry while the sentence is still being spoken', () => {
+    const t = new Transcript()
+    t.setLive('u1', 'vi', 'Cái này', '이거')
+    t.setLive('u1', 'vi', 'Cái này bao nhiêu', '이거 얼마')
+    expect(t.view()).toHaveLength(1)
+    expect(t.view()[0]).toMatchObject({ original: 'Cái này bao nhiêu', translation: '이거 얼마', live: true })
+
+    const done = t.commit('u1', 'vi', 'Cái này bao nhiêu tiền?', '이거 얼마예요?')
+    expect(done?.live).toBe(false)
+    expect(t.view()).toHaveLength(1)
+    expect(t.view()[0].translation).toBe('이거 얼마예요?')
+  })
+
+  it('removes the provisional entry when the final answer is empty', () => {
+    const t = new Transcript()
+    t.setLive('u1', 'vi', 'cảm ơn', '감사합니다')
+    expect(t.commit('u1', 'other', '', '')).toBeNull()
+    expect(t.view()).toHaveLength(0)
+  })
+
+  it('can drop every provisional entry when the stream stops', () => {
+    const t = new Transcript()
+    t.setLive('u1', 'vi', 'Xin', '안녕')
+    t.add('vi', 'Xin chào', '안녕하세요')
+    t.dropLive()
+    expect(t.view()).toHaveLength(1)
   })
 })

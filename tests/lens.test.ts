@@ -55,4 +55,14 @@ describe('renderLens', () => {
     t.add('vi', 'Cảm ơn', 'Cảm ơn 감사합니다')
     expect(renderLens(t.view(), opts)).toBe('Cm n 감사합니다')
   })
+
+  it('marks a sentence that is still being spoken with an ellipsis', () => {
+    const t = new Transcript()
+    t.setLive('u1', 'vi', 'Bao nhiêu', '얼마')
+    expect(renderLens(t.view(), opts)).toBe('얼마 …')
+    t.setLive('u1', 'vi', 'Bao nhiêu', '')
+    expect(renderLens(t.view(), opts)).toBe('…')
+    t.commit('u1', 'vi', 'Bao nhiêu tiền?', '얼마예요?')
+    expect(renderLens(t.view(), opts)).toBe('얼마예요?')
+  })
 })

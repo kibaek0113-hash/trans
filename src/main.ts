@@ -1,13 +1,24 @@
 import { getTextWidth } from '@evenrealities/pretext'
 import './styles.css'
+import { checkEngineKey, engineLabel, errorInfo, hasEngineKey, missingKeyMessage, translateAudio } from './engine'
 import { bodyGeometry, connectGlasses } from './glasses'
-import { checkApiKey, GeminiError, type GeminiResult } from './gemini'
-import { startGeminiStream, type TranslationStream } from './gemini-stream'
+import type { GeminiResult } from './gemini'
 import { renderLens } from './lens'
-import { SETTINGS_KEY, parseSettings, type Mode, type Settings } from './settings'
+import { SETTINGS_KEY, parseSettings, type Mode, type MicSource, type Settings } from './settings'
 import { speakVietnamese, stopSpeaking } from './speech'
+import { startLiveStream, type TranslationStream } from './stream'
 import { Transcript } from './transcript'
-import { mountUi, renderConversation, setMode, setPauseButton, setStatus, showKeyCheck } from './ui'
+import {
+  mountUi,
+  renderConversation,
+  setMicLevel,
+  setMicLive,
+  setMode,
+  setPauseButton,
+  setStatus,
+  showKeyCheck,
+} from './ui'
+import { pcmToInt16, rms } from './vad'
 
 const RENDER_DELAY_MS = 120
 const AUTO_SPEAK_DELAY_MS = 400
@@ -47,6 +58,8 @@ const geo = bodyGeometry()
 let stream: TranslationStream | null = null
 let paused = false
 let micOn = false
+let micVia: 'bridge' | 'browser' = 'bridge'
+let micStartedAt = 0
 let lensStatus = ''
 let lensBody = ''
 let pendingCount = 0
@@ -95,12 +108,18 @@ function modeTag(): string {
   return settings.mode === 'both' ? 'VN+KO' : 'VN→KO'
 }
 
+function micTag(): string {
+  if (settings.micSource === 'glasses') return '안경마이크'
+  return micVia === 'browser' ? '폰마이크(웹뷰)' : '폰마이크'
+}
+
 function showLive() {
+  const eng = engineLabel(settings)
   if (pendingCount > 0) {
-    setStatus('live', '번역하는 중…')
+    setStatus('live', `번역하는 중… · ${eng}`)
     void showLensStatus('● 번역 중…')
   } else {
-    setStatus('live', settings.mode === 'both' ? '듣는 중 · 베트남어 + 내 한국어' : '듣는 중 · 베트남어만')
+    setStatus('live', `듣는 중 · ${modeTag()} · ${eng} · ${micTag()}`)
     void showLensStatus(`● 듣는 중  ${modeTag()}`)
   }
 }
@@ -119,10 +138,10 @@ function onStreamStatus(s: 'live' | 'error' | 'closed', detail?: string) {
 }
 
 // ── Results ─────────────────────────────────────────────────────────────────
-function onResult(r: GeminiResult) {
-  const u = transcript.add(r.language, r.original, r.translation)
-  if (!u) return
+function onResult(r: GeminiResult, key: string) {
+  const u = transcript.commit(key, r.language, r.original, r.translation)
   scheduleRender()
+  if (!u) return
 
   // My Korean, in Vietnamese, read aloud for the other person (both mode only).
   if (u.lang === 'ko' && settings.mode === 'both' && settings.autoSpeak && r.translation) {
@@ -135,19 +154,38 @@ function onResult(r: GeminiResult) {
 }
 
 // ── Mic ─────────────────────────────────────────────────────────────────────
-async function startMic(): Promise<boolean> {
-  micOn = await glasses.startMic(settings.micSource)
-  if (!micOn) {
-    const which = settings.micSource === 'phone' ? '휴대폰' : glasses.isReal ? '안경' : '이 기기의'
-    setStatus('error', `${which} 마이크를 켜지 못했습니다. 권한과 연결 상태를 확인하세요.`)
-    void showLensStatus('마이크를 켜지 못했습니다')
+function micNote(extra?: string): string {
+  if (extra) return extra
+  if (settings.micSource === 'glasses') {
+    return '안경 마이크로 듣습니다. 시끄러우면 위에서 “휴대폰 마이크”를 누르세요.'
   }
-  return micOn
+  return micVia === 'browser'
+    ? '휴대폰(웹뷰) 마이크로 듣습니다. 폰을 상대 쪽으로 향하게 하세요.'
+    : '휴대폰 마이크로 듣습니다. 폰을 상대 쪽으로 향하게 하세요.'
+}
+
+async function startMic(): Promise<boolean> {
+  const r = await glasses.startMic(settings.micSource)
+  micOn = r.ok
+  micVia = r.via
+  micStartedAt = Date.now()
+  if (!r.ok) {
+    setStatus('error', r.error ?? '마이크를 켜지 못했습니다.')
+    void showLensStatus('마이크를 켜지 못했습니다')
+    setMicLive(false, r.error)
+    return false
+  }
+  const note = r.via === 'browser' && settings.micSource !== 'browser' && glasses.isReal && settings.micSource === 'phone'
+    ? '휴대폰 마이크로 듣습니다 (Even 앱 대신 웹뷰 마이크).'
+    : micNote()
+  setMicLive(true, note)
+  return true
 }
 
 async function stopMic() {
   if (!micOn) return
   micOn = false
+  setMicLive(false)
   await glasses.stopMic()
 }
 
@@ -157,18 +195,36 @@ async function start() {
   stream = null
   paused = false
   pendingCount = 0
+  transcript.dropLive()
 
-  if (!settings.geminiKey) {
-    setStatus('error', 'Gemini API 키를 입력하세요 (아래 설정).')
+  if (!hasEngineKey(settings)) {
+    setStatus('error', missingKeyMessage(settings))
     setPauseButton('idle')
-    await showLensStatus('휴대폰에서 Gemini 키를 입력하세요')
+    await showLensStatus(settings.engine === 'gemini' ? '휴대폰에서 Gemini 키를 입력하세요' : '휴대폰에서 Groq 키를 입력하세요')
+    // Open the mic anyway: the level bar at the top is how the user checks
+    // that the microphone hears anything, key or no key.
+    if (!micOn) await startMic()
     return
   }
 
-  stream = startGeminiStream(
-    { apiKey: settings.geminiKey, model: settings.geminiModel },
+  stream = startLiveStream(
     {
-      onResult,
+      hasKey: true,
+      sensitivity: settings.sensitivity,
+      livePreview: settings.livePreview,
+      translate: (pcm, kind) =>
+        translateAudio(pcm, settings, {
+          partial: kind === 'interim',
+          allowKorean: settings.mode === 'both',
+        }),
+    },
+    {
+      onInterim: (r, key) => {
+        if (!r.translation) return
+        transcript.setLive(key, r.language, r.original, r.translation)
+        scheduleRender()
+      },
+      onFinal: onResult,
       onStatus: onStreamStatus,
       onBusy: (n) => {
         pendingCount = n
@@ -202,7 +258,7 @@ async function togglePause() {
   }
 }
 
-// ── Mode ────────────────────────────────────────────────────────────────────
+// ── Mode / mic ──────────────────────────────────────────────────────────────
 async function applyMode(mode: Mode) {
   settings = { ...settings, mode }
   persist(settings)
@@ -210,8 +266,59 @@ async function applyMode(mode: Mode) {
   if (stream && !paused) showLive()
 }
 
+async function applyMicSource(source: MicSource) {
+  settings = { ...settings, micSource: source }
+  persist(settings)
+  if (!stream || paused) return
+  await stopMic()
+  const ok = await startMic()
+  if (ok) showLive()
+}
+
+// ── Audio in ────────────────────────────────────────────────────────────────
+let lastPcmAt = 0
+let levelAt = 0
+
+glasses.onAudio((pcm) => {
+  const now = Date.now()
+  lastPcmAt = now
+  if (now - levelAt >= 80) {
+    levelAt = now
+    try {
+      setMicLevel(rms(pcmToInt16(pcm)))
+    } catch {
+      /* a host that hands over an unexpected format must not stop the stream */
+    }
+  }
+  stream?.sendPcm(pcm)
+})
+
+// The mic can be "on" and still deliver nothing (permission, busy app, a host
+// that answers true and stays silent). Say so instead of looking frozen.
+let stalled = false
+setInterval(() => {
+  if (!micOn || paused) return
+  const since = Math.max(lastPcmAt, micStartedAt)
+  const gap = Date.now() - since
+  if (gap > 3000) {
+    if (!stalled) {
+      stalled = true
+      setMicLive(true, settings.micSource === 'glasses'
+        ? '안경 마이크에서 소리가 안 들어옵니다. 위에서 “휴대폰 마이크”를 눌러 보세요.'
+        : '마이크에 소리가 들어오지 않습니다. 권한을 확인하고 위의 마이크를 다시 눌러 보세요.')
+      setStatus('error', '마이크에 소리가 안 들어옵니다 — 위의 마이크 선택을 확인하세요')
+      void showLensStatus('마이크 소리 없음 · 폰 화면 확인')
+    }
+    return
+  }
+  if (stalled && gap < 1200) {
+    stalled = false
+    setMicLive(true, micNote())
+    if (!paused) showLive()
+  }
+}, 1000)
+
 // ── Wiring ──────────────────────────────────────────────────────────────────
-glasses.onAudio((pcm) => stream?.sendPcm(pcm))
 glasses.onInput((input) => {
   if (input === 'tap') void togglePause()
   else if (input === 'doubleTap') void shutdown()
@@ -236,6 +343,7 @@ mountUi(settings, glasses.isReal, {
     await start()
   },
   onMode: (mode) => void applyMode(mode),
+  onMicChange: (source) => void applyMicSource(source),
   onTogglePause: () => void togglePause(),
   onClear: () => {
     transcript.clear()
@@ -245,17 +353,22 @@ mountUi(settings, glasses.isReal, {
     const text = transcript.lastKorean()?.translation ?? ''
     if (!speakVietnamese(text, settings.speechRate)) setStatus('error', '음성 읽기를 쓸 수 없습니다.')
   },
-  onCheckKey: (key, model) => {
+  onCheckKey: (key, engine, model) => {
     if (!key) {
-      showKeyCheck('키를 입력하세요.', 'error')
+      showKeyCheck('키를 입력하세요.', 'error', engine)
       return
     }
-    showKeyCheck('확인 중…', 'busy')
-    checkApiKey(key, model)
-      .then((msg) => showKeyCheck(msg, 'ok'))
-      .catch((e: unknown) =>
-        showKeyCheck(e instanceof GeminiError ? e.message : String(e), 'error'),
-      )
+    showKeyCheck('확인 중…', 'busy', engine)
+    const probe: Settings = {
+      ...settings,
+      engine,
+      groqKey: engine === 'groq' ? key : settings.groqKey,
+      geminiKey: engine === 'gemini' ? key : settings.geminiKey,
+      geminiModel: model || settings.geminiModel,
+    }
+    checkEngineKey(probe)
+      .then((msg) => showKeyCheck(msg, 'ok', engine))
+      .catch((e: unknown) => showKeyCheck(errorInfo(e).message, 'error', engine))
   },
 })
 

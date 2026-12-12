@@ -14,6 +14,7 @@ import {
   waitForEvenAppBridge,
   type EvenAppBridge,
 } from '@evenrealities/even_hub_sdk'
+import { SAMPLE_RATE } from './vad'
 import type { MicSource } from './settings'
 
 export const LENS_W = 576
@@ -29,6 +30,15 @@ export const BODY_NAME = 'body'
 
 export type GlassesInput = 'tap' | 'doubleTap' | 'foregroundExit' | 'foregroundEnter'
 
+/** Result of opening a microphone, including which route actually works. */
+export interface MicStart {
+  ok: boolean
+  /** 'bridge' = the Even app delivers audio; 'browser' = WebView getUserMedia. */
+  via: 'bridge' | 'browser'
+  /** Human-readable reason when ok is false. */
+  error?: string
+}
+
 export interface Glasses {
   readonly isReal: boolean
   getItem(key: string): Promise<string>
@@ -36,7 +46,7 @@ export interface Glasses {
   createPage(status: string, body: string): Promise<boolean>
   setStatus(text: string): Promise<void>
   setBody(text: string): Promise<void>
-  startMic(source: MicSource): Promise<boolean>
+  startMic(source: MicSource): Promise<MicStart>
   stopMic(): Promise<void>
   onAudio(cb: (pcm: Uint8Array) => void): void
   onInput(cb: (input: GlassesInput) => void): void
@@ -48,10 +58,38 @@ export function bodyGeometry() {
   const height = LENS_H - STATUS_H
   return {
     y: STATUS_H,
+    width: LENS_W,
     height,
     maxWidth: LENS_W - 2 * PAD - 8,
     maxLines: Math.floor((height - 2 * PAD) / LINE_H),
   }
+}
+
+/** Hosts may hand audio over as Uint8Array, number[] or base64 — normalise it. */
+export function toPcmBytes(raw: unknown): Uint8Array | null {
+  if (!raw) return null
+  if (raw instanceof Uint8Array) return raw
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw)
+  if (Array.isArray(raw)) {
+    return Uint8Array.from(raw as number[])
+  }
+  if (typeof raw === 'string') {
+    try {
+      const bin = atob(raw)
+      const out = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+      return out
+    } catch {
+      return null
+    }
+  }
+  const obj = raw as { length?: number }
+  if (typeof obj.length === 'number') {
+    const out = new Uint8Array(obj.length)
+    for (let i = 0; i < obj.length; i++) out[i] = (raw as Record<number, number>)[i] ?? 0
+    return out
+  }
+  return null
 }
 
 // The SDK can break the BLE link if calls overlap, and a call can hang. Every
@@ -118,17 +156,31 @@ function classify(eventType: OsEventTypeList | undefined, present: boolean): Gla
   return null
 }
 
-class RealGlasses implements Glasses {
+export class RealGlasses implements Glasses {
   readonly isReal = true
   private serial = makeQueue()
   private audioCbs: ((pcm: Uint8Array) => void)[] = []
   private inputCbs: ((i: GlassesInput) => void)[] = []
   private created = false
 
+  /** When the host last handed us audio, to detect a silently dead mic. */
+  private audioAt = 0
+  /** True while the WebView's own microphone is filling in for the bridge. */
+  private browserMic = false
+  private stopBrowser: (() => void) | null = null
+  private fallbackTimer: ReturnType<typeof setTimeout> | null = null
+  private lastError = ''
+
   constructor(private bridge: EvenAppBridge) {
     bridge.onEvenHubEvent((event) => {
-      if (event.audioEvent?.audioPcm) {
-        for (const cb of this.audioCbs) cb(event.audioEvent.audioPcm)
+      const raw = event.audioEvent?.audioPcm
+      if (raw) {
+        const pcm = toPcmBytes(raw)
+        if (!pcm || !pcm.length) return
+        this.audioAt = Date.now()
+        // The WebView mic already provides audio; do not double-feed the stream.
+        if (this.browserMic) return
+        for (const cb of this.audioCbs) cb(pcm)
         return
       }
       const input =
@@ -181,16 +233,89 @@ class RealGlasses implements Glasses {
     }
   }
 
-  async startMic(source: MicSource) {
+  async startMic(source: MicSource): Promise<MicStart> {
+    this.clearFallback()
+    await this.stopBrowserMic()
+    this.audioAt = 0
+    this.lastError = ''
+
+    if (source === 'browser') return this.startBrowserMic()
+
     const src = source === 'phone' ? AudioInputSource.Phone : AudioInputSource.Glasses
+    let ok = false
     try {
-      return await this.serial('mic on', () => this.bridge.audioControl(true, src))
-    } catch {
-      return false
+      ok = await this.serial('mic on', () => this.bridge.audioControl(true, src), 6000)
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err)
+      console.warn('[glasses] audioControl failed', err)
+    }
+
+    if (!ok) {
+      console.warn('[glasses] audioControl returned false for', src, this.lastError)
+      if (source === 'phone') {
+        // The host refused its phone mic: listen through the WebView instead.
+        const fallback = await this.startBrowserMic()
+        if (fallback.ok) return fallback
+        return {
+          ok: false,
+          via: 'bridge',
+          error: `휴대폰 마이크를 열지 못했습니다. ${fallback.error ?? ''}`.trim(),
+        }
+      }
+      return {
+        ok: false,
+        via: 'bridge',
+        error: this.lastError.includes('timed out')
+          ? '안경 마이크 응답이 없습니다. 안경 연결을 확인하거나 위에서 휴대폰 마이크를 고르세요.'
+          : '안경 마이크를 열지 못했습니다. 위에서 휴대폰 마이크를 골라 보세요.',
+      }
+    }
+
+    if (source === 'phone') {
+      // Some hosts answer "true" but never actually push PCM. Give the bridge
+      // 1.5 s, then fill in with the WebView microphone as well.
+      this.fallbackTimer = setTimeout(() => {
+        this.fallbackTimer = null
+        if (this.audioAt) return
+        console.warn('[glasses] no audio from host phone mic, opening WebView mic')
+        void this.startBrowserMic()
+      }, 1500)
+    }
+    return { ok: true, via: 'bridge' }
+  }
+
+  private async startBrowserMic(): Promise<MicStart> {
+    if (this.stopBrowser) return { ok: true, via: 'browser' }
+    try {
+      this.stopBrowser = await startBrowserMic((pcm) => {
+        this.audioAt = Date.now()
+        for (const cb of this.audioCbs) cb(pcm)
+      })
+      this.browserMic = true
+      return { ok: true, via: 'browser' }
+    } catch (err) {
+      this.stopBrowser = null
+      this.browserMic = false
+      this.lastError = err instanceof Error ? err.message : String(err)
+      return { ok: false, via: 'browser', error: this.lastError }
     }
   }
 
+  private async stopBrowserMic() {
+    this.browserMic = false
+    const stop = this.stopBrowser
+    this.stopBrowser = null
+    stop?.()
+  }
+
+  private clearFallback() {
+    if (this.fallbackTimer) clearTimeout(this.fallbackTimer)
+    this.fallbackTimer = null
+  }
+
   async stopMic() {
+    this.clearFallback()
+    await this.stopBrowserMic()
     try {
       await this.serial('mic off', () => this.bridge.audioControl(false))
     } catch {
@@ -207,6 +332,8 @@ class RealGlasses implements Glasses {
   }
 
   async exit() {
+    this.clearFallback()
+    await this.stopBrowserMic()
     await this.serial('exit', () => this.bridge.shutDownPageContainer(1))
   }
 }
@@ -263,14 +390,15 @@ class PreviewGlasses implements Glasses {
     if (b) b.textContent = this.body
   }
 
-  async startMic() {
-    if (this.stopAudio) return true
+  async startMic(): Promise<MicStart> {
+    if (this.stopAudio) return { ok: true, via: 'browser' }
     try {
       this.stopAudio = await startBrowserMic((pcm) => this.audioCbs.forEach((cb) => cb(pcm)))
-      return true
+      return { ok: true, via: 'browser' }
     } catch (err) {
+      this.stopAudio = null
       console.warn('[preview] mic unavailable', err)
-      return false
+      return { ok: false, via: 'browser', error: err instanceof Error ? err.message : String(err) }
     }
   }
 
@@ -303,26 +431,87 @@ export function floatToPcm16(samples: Float32Array): Uint8Array {
   return out
 }
 
-async function startBrowserMic(onPcm: (pcm: Uint8Array) => void): Promise<() => void> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  })
-  // The browser resamples the mic to the context rate.
-  const ctx = new AudioContext({ sampleRate: 16000 })
+/** Linear resampling, used when the WebView ignores the 16 kHz request. */
+export function resample(input: Float32Array, from: number, to: number): Float32Array {
+  if (from === to || !input.length) return input
+  const ratio = from / to
+  const len = Math.max(1, Math.round(input.length / ratio))
+  const out = new Float32Array(len)
+  for (let i = 0; i < len; i++) {
+    const pos = i * ratio
+    const i0 = Math.floor(pos)
+    const i1 = Math.min(input.length - 1, i0 + 1)
+    const frac = pos - i0
+    out[i] = input[i0] * (1 - frac) + input[i1] * frac
+  }
+  return out
+}
+
+export function describeMicError(err: unknown): string {
+  const name = (err as { name?: string })?.name ?? ''
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return '마이크 권한이 거부되었습니다. Even 앱(또는 브라우저) 설정에서 마이크를 허용하세요.'
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return '마이크를 찾지 못했습니다.'
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return '다른 앱이 마이크를 쓰고 있습니다. 통화·녹음 앱을 닫고 다시 시도하세요.'
+  }
+  return err instanceof Error ? err.message : '마이크를 열지 못했습니다.'
+}
+
+/** Opens whichever microphone this environment can actually give us. */
+export async function startBrowserMic(onPcm: (pcm: Uint8Array) => void): Promise<() => void> {
+  const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined
+  if (!media?.getUserMedia) throw new Error('이 화면에서는 마이크를 쓸 수 없습니다. 휴대폰에서 열어 주세요.')
+  let stream: MediaStream
+  try {
+    stream = await media.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    })
+  } catch (err) {
+    throw new Error(describeMicError(err))
+  }
+
+  // Ask for 16 kHz; if the WebView refuses that rate, take the native rate and
+  // resample, so a missing 16 kHz support cannot make the app deaf.
+  let ctx: AudioContext
+  try {
+    ctx = new AudioContext({ sampleRate: SAMPLE_RATE })
+  } catch {
+    ctx = new AudioContext()
+  }
+
   const src = ctx.createMediaStreamSource(stream)
   const proc = ctx.createScriptProcessor(2048, 1, 1)
-  proc.onaudioprocess = (e) => onPcm(floatToPcm16(e.inputBuffer.getChannelData(0)))
+  proc.onaudioprocess = (e) => {
+    const data = e.inputBuffer.getChannelData(0)
+    const pcm = floatToPcm16(ctx.sampleRate === SAMPLE_RATE ? data : resample(data, ctx.sampleRate, SAMPLE_RATE))
+    onPcm(pcm)
+  }
   src.connect(proc)
   proc.connect(ctx.destination)
-  // Browsers start audio suspended until the page is touched.
-  const resume = () => void ctx.resume()
+
+  // Browsers (and Android WebViews) start audio suspended until the page is
+  // touched; keep trying for a few seconds so a fresh open starts listening.
+  const resume = () => {
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {})
+  }
   resume()
-  document.addEventListener('pointerdown', resume, { once: true })
+  const tick = setInterval(resume, 500)
+  const stopTick = setTimeout(() => clearInterval(tick), 6000)
+  document.addEventListener('pointerdown', resume, { once: false })
+  document.addEventListener('visibilitychange', resume)
+
   return () => {
+    clearInterval(tick)
+    clearTimeout(stopTick)
+    document.removeEventListener('pointerdown', resume)
+    document.removeEventListener('visibilitychange', resume)
+    proc.onaudioprocess = null
     proc.disconnect()
     src.disconnect()
     stream.getTracks().forEach((t) => t.stop())
-    void ctx.close()
+    void ctx.close().catch(() => {})
   }
 }
 

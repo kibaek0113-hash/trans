@@ -7,7 +7,17 @@ import { join } from 'node:path'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type Settings } from '../src/settings'
 import { Transcript } from '../src/transcript'
-import { mountUi, renderConversation, setMode, setPauseButton, setStatus, showKeyCheck } from '../src/ui'
+import {
+  mountUi,
+  renderConversation,
+  setMicLevel,
+  setMicLive,
+  setMicSource,
+  setMode,
+  setPauseButton,
+  setStatus,
+  showKeyCheck,
+} from '../src/ui'
 
 const html = readFileSync(join(process.cwd(), 'index.html'), 'utf8')
 const bodyHtml = html
@@ -16,10 +26,11 @@ const bodyHtml = html
 
 function mount(overrides: Partial<Settings> = {}) {
   document.body.innerHTML = bodyHtml
-  const settings: Settings = { ...DEFAULT_SETTINGS, geminiKey: 'KEY', ...overrides }
+  const settings: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_KEY', ...overrides }
   const handlers = {
     onSave: vi.fn(),
     onMode: vi.fn(),
+    onMicChange: vi.fn(),
     onTogglePause: vi.fn(),
     onClear: vi.fn(),
     onSpeak: vi.fn(),
@@ -42,6 +53,38 @@ describe('phone screen', () => {
     expect(document.querySelector('#mode-desc')?.textContent).toContain('베트남어로 들린 말만')
   })
 
+  it('puts the phone mic first and switches with one tap', () => {
+    const { handlers } = mount()
+    expect(document.querySelector('#mic-phone')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#mic-glasses')?.getAttribute('aria-selected')).toBe('false')
+
+    document.querySelector<HTMLButtonElement>('#mic-glasses')!.click()
+    expect(handlers.onMicChange).toHaveBeenCalledWith('glasses')
+    expect(document.querySelector('#mic-glasses')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#mic-note')?.textContent).toContain('안경 마이크')
+
+    setMicSource('phone')
+    expect(document.querySelector('#mic-phone')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#mic-note')?.textContent).toContain('휴대폰 마이크')
+  })
+
+  it('shows a live input meter so the mic can be checked visually', () => {
+    mount()
+    setMicLive(true)
+    setMicLevel(900)
+    const fill = document.querySelector<HTMLElement>('#meter-fill')!
+    expect(parseFloat(fill.style.width)).toBeGreaterThan(20)
+    expect(fill.dataset.level).toBe('loud')
+    expect(document.querySelector('#mic-live')?.textContent).toContain('소리 들어옴')
+
+    setMicLevel(0)
+    expect(fill.style.width).toBe('0%')
+    expect(document.querySelector('#mic-live')?.textContent).toBe('소리 없음')
+
+    setMicLive(false)
+    expect(document.querySelector('#mic-live')?.textContent).toBe('대기')
+  })
+
   it('switches to the both-languages mode and reports it', () => {
     const { handlers } = mount()
     document.querySelector<HTMLButtonElement>('#mode-both')!.click()
@@ -50,34 +93,60 @@ describe('phone screen', () => {
     expect(document.querySelector('#mode-desc')?.textContent).toContain('폰 화면에 크게')
   })
 
-  it('saves the typed key, model and toggles', () => {
+  it('saves the typed Groq key, engine, mic and toggles', () => {
     const { handlers } = mount()
-    document.querySelector<HTMLInputElement>('#set-key')!.value = ' NEW-KEY '
-    document.querySelector<HTMLInputElement>('#set-model')!.value = 'gemini-2.5-flash'
+    document.querySelector<HTMLInputElement>('#set-groq-key')!.value = ' gsk_NEW '
+    document.querySelector<HTMLInputElement>('#set-groq-chat')!.value = 'llama-3.1-8b-instant'
+    document.querySelector<HTMLSelectElement>('#set-engine')!.value = 'groq'
+    document.querySelector<HTMLSelectElement>('#set-mic')!.value = 'phone'
+    document.querySelector<HTMLSelectElement>('#set-sensitivity')!.value = 'normal'
+    document.querySelector<HTMLInputElement>('#set-live')!.checked = false
     document.querySelector<HTMLInputElement>('#set-mine')!.checked = true
     document.querySelector<HTMLInputElement>('#set-speak')!.checked = false
     document.querySelector<HTMLFormElement>('#settings-form')!.dispatchEvent(new Event('submit'))
     const saved = handlers.onSave.mock.calls[0][0] as Settings
-    expect(saved.geminiKey).toBe('NEW-KEY')
-    expect(saved.geminiModel).toBe('gemini-2.5-flash')
+    expect(saved.groqKey).toBe('gsk_NEW')
+    expect(saved.engine).toBe('groq')
+    expect(saved.groqChatModel).toBe('llama-3.1-8b-instant')
+    expect(saved.micSource).toBe('phone')
+    expect(saved.sensitivity).toBe('normal')
+    expect(saved.livePreview).toBe(false)
     expect(saved.showMineOnLens).toBe(true)
     expect(saved.autoSpeak).toBe(false)
     expect(document.querySelector('#save-note')?.textContent).toContain('저장했습니다')
   })
 
-  it('sends the key check with the current model', () => {
+  it('shows the key field of the engine that is selected', () => {
+    mount()
+    const groqFields = document.querySelector<HTMLElement>('#groq-fields')!
+    const geminiFields = document.querySelector<HTMLElement>('#gemini-fields')!
+    expect(groqFields.hidden).toBe(false)
+    expect(geminiFields.hidden).toBe(true)
+
+    const select = document.querySelector<HTMLSelectElement>('#set-engine')!
+    select.value = 'gemini'
+    select.dispatchEvent(new Event('change'))
+    expect(groqFields.hidden).toBe(true)
+    expect(geminiFields.hidden).toBe(false)
+  })
+
+  it('checks the key with the engine it belongs to', () => {
     const { handlers } = mount()
-    document.querySelector<HTMLInputElement>('#set-key')!.value = 'K'
+    document.querySelector<HTMLInputElement>('#set-groq-key')!.value = 'gsk_1'
+    document.querySelector<HTMLButtonElement>('#groq-check-btn')!.click()
+    expect(handlers.onCheckKey).toHaveBeenCalledWith('gsk_1', 'groq', DEFAULT_SETTINGS.groqSttModel)
+
+    document.querySelector<HTMLInputElement>('#set-key')!.value = 'AIza_1'
     document.querySelector<HTMLInputElement>('#set-model')!.value = 'gemini-2.5-flash'
     document.querySelector<HTMLButtonElement>('#check-btn')!.click()
-    expect(handlers.onCheckKey).toHaveBeenCalledWith('K', 'gemini-2.5-flash')
+    expect(handlers.onCheckKey).toHaveBeenCalledWith('AIza_1', 'gemini', 'gemini-2.5-flash')
   })
 
   it('asks before nothing: an empty key still reaches the check, which explains it', () => {
-    const { handlers } = mount()
-    document.querySelector<HTMLInputElement>('#set-key')!.value = ''
-    document.querySelector<HTMLButtonElement>('#check-btn')!.click()
-    expect(handlers.onCheckKey).toHaveBeenCalledWith('', DEFAULT_SETTINGS.geminiModel)
+    const { handlers } = mount({ groqKey: '' })
+    document.querySelector<HTMLInputElement>('#set-groq-key')!.value = ''
+    document.querySelector<HTMLButtonElement>('#groq-check-btn')!.click()
+    expect(handlers.onCheckKey).toHaveBeenCalledWith('', 'groq', DEFAULT_SETTINGS.groqSttModel)
   })
 
   it('shows each side in the log and marks what the lens skipped', () => {
@@ -97,6 +166,16 @@ describe('phone screen', () => {
     expect(bubbles[1].querySelector('.sub')?.textContent).toBe('Đắt quá')
     expect(bubbles[2].className).toContain('ignored')
     expect(bubbles[2].querySelector('.sub')?.textContent).toBe('안경에 띄우지 않음')
+  })
+
+  it('marks a sentence that is still being translated', () => {
+    const { settings } = mount()
+    const t = new Transcript()
+    t.setLive('u1', 'vi', 'Bao nhiêu', '얼마')
+    renderConversation(t.view(), settings)
+    const bubble = document.querySelector('#log .bubble')!
+    expect(bubble.className).toContain('live')
+    expect(bubble.querySelector('.who')?.textContent).toContain('번역 중')
   })
 
   it('puts my last Korean sentence in Vietnamese on the big card', () => {
@@ -134,7 +213,9 @@ describe('phone screen', () => {
     setPauseButton('idle')
     expect(document.querySelector('#pause-btn')?.textContent).toBe('시작')
 
-    showKeyCheck('키가 정상입니다', 'ok')
+    showKeyCheck('Groq 키가 정상입니다', 'ok', 'groq')
+    expect(document.querySelector('#groq-check-note')?.getAttribute('data-kind')).toBe('ok')
+    showKeyCheck('Gemini 키가 정상입니다', 'ok', 'gemini')
     expect(document.querySelector('#check-note')?.getAttribute('data-kind')).toBe('ok')
 
     setMode('both')
@@ -146,6 +227,7 @@ describe('phone screen', () => {
     const handlers = {
       onSave: vi.fn(),
       onMode: vi.fn(),
+      onMicChange: vi.fn(),
       onTogglePause: vi.fn(),
       onClear: vi.fn(),
       onSpeak: vi.fn(),

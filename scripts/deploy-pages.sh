@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build, publish the source to main, and the built site to the gh-pages branch.
+# Build, publish the source to main, and the built site (+ .ehpk) to gh-pages.
 #
 #   ./scripts/deploy-pages.sh [owner/repo]
 #
@@ -12,12 +12,21 @@ cd "$ROOT"
 
 npm run build
 
+# Pack the Even Hub bundle from a clean copy of dist (so an old .ehpk inside
+# dist is never packed into the new one).
+PACK_TMP="$(mktemp -d)"
+cp -r dist/. "$PACK_TMP/"
+mkdir -p downloads
+npx --yes @evenrealities/evenhub-cli@0.3.1 pack app.json "$PACK_TMP" -o downloads/vn-only-trans.ehpk
+rm -rf "$PACK_TMP"
+
 git add -A
 git diff --cached --quiet || git commit -m "build: $(date -u +%FT%TZ)"
 git push origin main
 
 TMP="$(mktemp -d)"
 cp -r dist/. "$TMP/"
+cp downloads/vn-only-trans.ehpk "$TMP/vn-only-trans.ehpk"
 touch "$TMP/.nojekyll"
 (
   cd "$TMP"
@@ -34,12 +43,13 @@ gh api -X POST "repos/$REPO/pages" -f 'source[branch]=gh-pages' -f 'source[path]
   gh api -X PUT "repos/$REPO/pages" -f 'source[branch]=gh-pages' -f 'source[path]=/' >/dev/null 2>&1 || true
 gh api -X POST "repos/$REPO/pages/builds" >/dev/null 2>&1 || true
 
-URL="https://${REPO%%/*}.github.io/${REPO##*/}/"
-echo "Waiting for $URL"
-for _ in $(seq 1 40); do
-  code="$(curl -s -o /dev/null -w '%{http_code}' "$URL")"
-  [ "$code" = "200" ] && { echo "OK $URL"; exit 0; }
-  sleep 15
+BASE="https://${REPO%%/*}.github.io/${REPO##*/}/"
+echo "Waiting for $BASE"
+for path in "" "vn-only-trans.ehpk"; do
+  for _ in $(seq 1 40); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "$BASE$path")"
+    [ "$code" = "200" ] && { echo "OK $BASE$path"; break; }
+    sleep 15
+  done
+  [ "$code" = "200" ] || { echo "Still not 200: $BASE$path ($code)" >&2; exit 1; }
 done
-echo "Still not 200: $URL" >&2
-exit 1

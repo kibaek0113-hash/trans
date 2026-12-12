@@ -2,7 +2,7 @@
   "package_id": "com.gyeongmindamu.vnonlytrans",
   "edition": "202601",
   "name": "VN Only Trans",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
@@ -12,12 +12,12 @@
     },
     {
       "name": "phone-microphone",
-      "desc": "Optional: use the phone mic instead of the glasses mic."
+      "desc": "Default: listens through the phone mic, which recognises speech better in noisy places."
     },
     {
       "name": "network",
-      "desc": "Sends each utterance to Google Gemini for speech recognition and Vietnamese-Korean translation.",
-      "whitelist": ["https://generativelanguage.googleapis.com"]
+      "desc": "Sends each utterance to Groq (Whisper + Llama) or Google Gemini for speech recognition and Vietnamese-Korean translation.",
+      "whitelist": ["https://api.groq.com", "https://generativelanguage.googleapis.com"]
     }
   ],
   "supported_languages": ["en", "ko"]

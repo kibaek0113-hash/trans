@@ -1,15 +1,29 @@
 import { GEMINI_DEFAULT_MODEL } from './gemini'
+import { GROQ_CHAT_MODEL, GROQ_STT_MODEL } from './groq'
+import type { Sensitivity } from './vad'
 
 export type MicSource = 'glasses' | 'phone' | 'browser'
+
+/** Which service does speech recognition + translation. */
+export type Engine = 'groq' | 'gemini'
 
 /** What the lens is allowed to show. */
 export type Mode = 'vnOnly' | 'both'
 
 export interface Settings {
+  engine: Engine
+  /** Groq key (console.groq.com/keys). Free, no card, works in Vietnam. */
+  groqKey: string
+  groqSttModel: string
+  groqChatModel: string
   /** Google AI Studio key (Gemini). Stored on this device only. */
   geminiKey: string
   geminiModel: string
   micSource: MicSource
+  /** How easily quiet speech starts an utterance. */
+  sensitivity: Sensitivity
+  /** Update the lens while someone is still speaking (simultaneous mode). */
+  livePreview: boolean
   /** vnOnly: lens gets Vietnamese speech only. both: my Korean also gets a phone card. */
   mode: Mode
   /** Advanced: also print what I said (Korean) on the lens. */
@@ -22,9 +36,16 @@ export interface Settings {
 export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
 
 export const DEFAULT_SETTINGS: Settings = {
+  engine: 'groq',
+  groqKey: '',
+  groqSttModel: GROQ_STT_MODEL,
+  groqChatModel: GROQ_CHAT_MODEL,
   geminiKey: '',
   geminiModel: GEMINI_DEFAULT_MODEL,
-  micSource: 'glasses',
+  // The glasses mic struggles in a noisy street; the phone mic is the safe default.
+  micSource: 'phone',
+  sensitivity: 'high',
+  livePreview: true,
   mode: 'vnOnly',
   showMineOnLens: false,
   autoSpeak: true,
@@ -36,10 +57,26 @@ export function parseSettings(raw: string | null | undefined): Settings {
   try {
     const obj = JSON.parse(raw) as Partial<Settings>
     const s = { ...DEFAULT_SETTINGS, ...obj }
-    if (!['glasses', 'phone', 'browser'].includes(s.micSource)) s.micSource = 'glasses'
+    // Settings saved before the Groq upgrade: keep the key that user already has
+    // and switch the mic to the phone, which is what the old build could not do well.
+    const legacy = !('engine' in obj)
+    if (legacy) {
+      if (!s.groqKey && s.geminiKey) s.engine = 'gemini'
+      s.micSource = 'phone'
+    }
+    if (s.engine !== 'groq' && s.engine !== 'gemini') s.engine = 'groq'
+    if (!['glasses', 'phone', 'browser'].includes(s.micSource)) s.micSource = 'phone'
+    if (!['high', 'normal', 'low'].includes(s.sensitivity)) s.sensitivity = 'high'
     if (s.mode !== 'vnOnly' && s.mode !== 'both') s.mode = 'vnOnly'
+    s.groqKey = typeof s.groqKey === 'string' ? s.groqKey.trim() : ''
     s.geminiKey = typeof s.geminiKey === 'string' ? s.geminiKey.trim() : ''
+    if (typeof s.groqSttModel !== 'string' || !s.groqSttModel.trim()) s.groqSttModel = GROQ_STT_MODEL
+    if (typeof s.groqChatModel !== 'string' || !s.groqChatModel.trim()) s.groqChatModel = GROQ_CHAT_MODEL
     if (typeof s.geminiModel !== 'string' || !s.geminiModel.trim()) s.geminiModel = GEMINI_DEFAULT_MODEL
+    // A Groq engine with an empty Groq key but a saved Gemini key would look
+    // broken; fall back to the key the user actually has.
+    if (s.engine === 'groq' && !s.groqKey.trim() && s.geminiKey.trim()) s.engine = 'gemini'
+    s.livePreview = s.livePreview !== false
     s.showMineOnLens = !!s.showMineOnLens
     s.autoSpeak = !!s.autoSpeak
     if (typeof s.speechRate !== 'number' || !(s.speechRate >= 0.5 && s.speechRate <= 1.5)) {
