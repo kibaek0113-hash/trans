@@ -199,6 +199,50 @@ button.link {
   font-size: 14px;
 }
 
+/* Photo translation */
+.card.photo {
+  border-color: #3b5a48;
+}
+
+.photo-btn {
+  margin-top: 4px;
+}
+
+#photo-result {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.photo-ko {
+  white-space: pre-wrap;
+  font-size: 18px;
+  line-height: 1.45;
+  margin: 0 0 6px;
+  word-break: break-word;
+}
+
+#photo-vi {
+  white-space: pre-wrap;
+  margin-top: 0;
+}
+
+/* Voice reading */
+.card.tts label.check {
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+
+.card.tts label.rate {
+  margin: 4px 0 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.card.tts .row {
+  gap: 6px;
+}
+
 /* Big Vietnamese card */
 .show .vi {
   font-size: 28px;

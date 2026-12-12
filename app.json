@@ -2,7 +2,7 @@
   "package_id": "com.gyeongmindamu.vnonlytrans",
   "edition": "202601",
   "name": "VN Only Trans",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
@@ -15,8 +15,12 @@
       "desc": "Default: listens through the phone mic, which recognises speech better in noisy places."
     },
     {
+      "name": "camera",
+      "desc": "Takes a photo of Vietnamese menus or signs to translate onto the glasses."
+    },
+    {
       "name": "network",
-      "desc": "Streams speech to Deepgram for live Vietnamese recognition, or sends utterances to Groq or Gemini, and translates Vietnamese text to Korean via Groq or public translation.",
+      "desc": "Streams speech to Deepgram for live Vietnamese recognition, or sends utterances to Groq or Gemini, translates Vietnamese text to Korean via Groq or public translation, and reads Vietnamese text in a photo with Groq or Gemini vision.",
       "whitelist": [
         "https://api.deepgram.com",
         "wss://api.deepgram.com",

@@ -43,9 +43,12 @@ export interface Settings {
   lensOrder: LensOrder
   /** Advanced: also print what I said (Korean) on the lens. */
   showMineOnLens: boolean
-  /** Read my Vietnamese translation aloud (both mode). */
-  autoSpeak: boolean
-  speechRate: number
+  /** Read the other person's Korean translation aloud (speechSynthesis). */
+  ttsKo: boolean
+  /** Read my Korean, in Vietnamese, aloud for the other person. */
+  ttsVi: boolean
+  /** Speaking rate for both voice-reading directions. */
+  ttsRate: number
 }
 
 export const SETTINGS_KEY = 'vn-only-trans.settings.v1'
@@ -80,8 +83,12 @@ export const DEFAULT_SETTINGS: Settings = {
   bilingualLens: true,
   lensOrder: 'vi-ko',
   showMineOnLens: false,
-  autoSpeak: true,
-  speechRate: 0.9,
+  // 1.3.3: voice reading is opt-in. It shares the phone's own TTS voices, so it
+  // costs nothing and works with Bluetooth earbuds, but a silent start is the
+  // safe default in a shop or on the street.
+  ttsKo: false,
+  ttsVi: false,
+  ttsRate: 1.05,
 }
 
 export function parseSettings(raw: string | null | undefined): Settings {
@@ -122,9 +129,24 @@ export function parseSettings(raw: string | null | undefined): Settings {
     s.bilingualLens = s.bilingualLens !== false
     s.lensOrder = s.lensOrder === 'ko-vi' ? 'ko-vi' : 'vi-ko'
     s.showMineOnLens = !!s.showMineOnLens
-    s.autoSpeak = !!s.autoSpeak
-    if (typeof s.speechRate !== 'number' || !(s.speechRate >= 0.5 && s.speechRate <= 1.5)) {
-      s.speechRate = DEFAULT_SETTINGS.speechRate
+    s.ttsKo = s.ttsKo === true
+    s.ttsVi = s.ttsVi === true
+    // 1.3.3 replaced the old autoSpeak/speechRate pair with ttsKo/ttsVi/ttsRate.
+    // The old rate is still the wearer's choice, so carry it over; the old
+    // autoSpeak switch is not carried over, because it also switched on Korean
+    // recognition and now lives on its own card (off unless chosen).
+    const saved = obj as { ttsRate?: unknown; speechRate?: unknown }
+    const oldRate = saved.speechRate
+    if (
+      typeof saved.ttsRate !== 'number' &&
+      typeof oldRate === 'number' &&
+      oldRate >= 0.5 &&
+      oldRate <= 1.5
+    ) {
+      s.ttsRate = oldRate
+    }
+    if (typeof s.ttsRate !== 'number' || !(s.ttsRate >= 0.5 && s.ttsRate <= 1.5)) {
+      s.ttsRate = DEFAULT_SETTINGS.ttsRate
     }
     return s
   } catch {

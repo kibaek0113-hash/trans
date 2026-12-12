@@ -5,7 +5,8 @@ import type { Engine, MicSource, Mode, Settings } from './settings'
 import type { LensOrder } from './lens'
 import type { ListenScene } from './vad'
 import type { Utterance } from './transcript'
-import { hasVietnameseVoice, speechAvailable } from './speech'
+import { hasVoice, speechAvailable, type TtsLang } from './tts'
+import { photoToDataUrl } from './photo'
 
 export type StatusKind = 'idle' | 'connecting' | 'live' | 'paused' | 'error'
 
@@ -17,6 +18,12 @@ export interface UiHandlers {
   onScene: (scene: ListenScene) => void
   /** Lens switches (bilingual, order, my Korean): applied at once, no reconnect. */
   onLens: (s: Settings) => void
+  /** Voice-reading switches: applied at once (my Korean may need a reconnect). */
+  onTts: (s: Settings) => void
+  /** Speaks a short sample so the wearer can check volume and earbuds. */
+  onTtsTest: (lang: TtsLang) => void
+  /** A camera photo, already downscaled to a JPEG data URL. */
+  onPhoto: (dataUrl: string) => void
   onTogglePause: () => void
   onClear: () => void
   onSpeak: () => void
@@ -89,6 +96,26 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   $<HTMLInputElement>('#set-mine').addEventListener('change', (e) =>
     chooseLens({ showMineOnLens: (e.target as HTMLInputElement).checked }),
   )
+  $<HTMLInputElement>('#set-tts-ko').addEventListener('change', () => chooseTts())
+  $<HTMLInputElement>('#set-tts-vi').addEventListener('change', () => chooseTts())
+  $<HTMLInputElement>('#set-tts-rate').addEventListener('change', () => chooseTts())
+  $('#tts-test-ko').addEventListener('click', () => handlers.onTtsTest('ko'))
+  $('#tts-test-vi').addEventListener('click', () => handlers.onTtsTest('vi'))
+
+  const photoInput = $<HTMLInputElement>('#photo-input')
+  $('#photo-btn').addEventListener('click', () => photoInput.click())
+  photoInput.addEventListener('change', () => {
+    const file = photoInput.files?.[0]
+    // A second shot of the same spot must work too.
+    photoInput.value = ''
+    if (!file) return
+    setPhotoStatus('사진 준비 중…', 'busy')
+    photoToDataUrl(file)
+      .then((dataUrl) => handlers.onPhoto(dataUrl))
+      .catch((e: unknown) =>
+        setPhotoStatus(e instanceof Error ? e.message : '사진을 읽지 못했습니다.', 'error'),
+      )
+  })
 
   document.querySelectorAll<HTMLButtonElement>('.key-toggle').forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -133,8 +160,6 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
       sensitivity: $<HTMLSelectElement>('#set-sensitivity').value as Settings['sensitivity'],
       livePreview: $<HTMLInputElement>('#set-live').checked,
       showMineOnLens: $<HTMLInputElement>('#set-mine').checked,
-      autoSpeak: $<HTMLInputElement>('#set-speak').checked,
-      speechRate: Number($<HTMLInputElement>('#set-rate').value) || current.speechRate,
     }
     current = next
     setMicSource(next.micSource)
@@ -144,15 +169,22 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
 
   if (!speechAvailable()) {
     $('#speak-btn').hidden = true
+    for (const id of ['#tts-test-ko', '#tts-test-vi']) $<HTMLButtonElement>(id).disabled = true
     $('#tts-note').textContent = '이 화면에서는 음성 읽기를 쓸 수 없습니다.'
+    $('#tts-test-note').textContent =
+      '이 화면에서는 음성 읽기를 쓸 수 없습니다. 휴대폰의 Even 앱에서 열어 보세요.'
   } else {
     const check = () => {
-      $('#tts-note').textContent = hasVietnameseVoice()
+      const missing = [!hasVoice('ko') ? '한국어' : '', !hasVoice('vi') ? '베트남어' : ''].filter(Boolean)
+      $('#tts-test-note').textContent = missing.length
+        ? `${missing.join('·')} 음성이 기기에 없으면 기본 음성으로 읽습니다. 안드로이드 설정 → 언어 및 입력 → 텍스트 음성 변환에서 설치할 수 있습니다.`
+        : '블루투스 이어폰을 끼우면 상대방/내가 소리로 바로 들을 수 있습니다.'
+      $('#tts-note').textContent = hasVoice('vi')
         ? ''
         : '베트남어 음성이 설치되어 있지 않으면 읽어주기가 동작하지 않을 수 있습니다.'
     }
     check()
-    window.speechSynthesis.addEventListener?.('voiceschanged', check)
+    window.speechSynthesis?.addEventListener?.('voiceschanged', check)
   }
 
   if (!settings.groqKey && !settings.geminiKey && !settings.deepgramKey) $<HTMLDetailsElement>('#settings-box').open = true
@@ -210,6 +242,25 @@ function chooseLens(patch: { bilingualLens?: boolean; lensOrder?: LensOrder; sho
   current = { ...current, ...patch }
   setLensOptions(current)
   handlers.onLens(current)
+}
+
+/** Voice-reading switches and rate apply as soon as they are touched. */
+function chooseTts() {
+  current = {
+    ...current,
+    ttsKo: $<HTMLInputElement>('#set-tts-ko').checked,
+    ttsVi: $<HTMLInputElement>('#set-tts-vi').checked,
+    ttsRate: Number($<HTMLInputElement>('#set-tts-rate').value) || current.ttsRate,
+  }
+  setTtsOptions(current)
+  handlers.onTts(current)
+}
+
+/** Reflects the voice-reading switches and rate in the “음성 읽기” card. */
+export function setTtsOptions(s: Settings): void {
+  $<HTMLInputElement>('#set-tts-ko').checked = s.ttsKo
+  $<HTMLInputElement>('#set-tts-vi').checked = s.ttsVi
+  $<HTMLInputElement>('#set-tts-rate').value = String(s.ttsRate)
 }
 
 /** Reflects the lens switches in the “안경 자막 순서” card. */
@@ -291,8 +342,7 @@ function fillSettings(s: Settings, isReal: boolean) {
   $<HTMLSelectElement>('#set-sensitivity').value = s.sensitivity
   setScene(s.listenScene)
   $<HTMLInputElement>('#set-live').checked = s.livePreview
-  $<HTMLInputElement>('#set-speak').checked = s.autoSpeak
-  $<HTMLInputElement>('#set-rate').value = String(s.speechRate)
+  setTtsOptions(s)
   setLensOptions(s)
 }
 
@@ -302,6 +352,29 @@ function flash(sel: string, text: string) {
   setTimeout(() => {
     if (el.textContent === text) el.textContent = ''
   }, 3000)
+}
+
+/** Result of a “소리 테스트” tap. */
+export function showTtsTest(text: string, kind: 'ok' | 'error'): void {
+  const el = $('#tts-test-note')
+  el.textContent = text
+  el.dataset.kind = kind
+}
+
+/** Camera translation progress: 대기 / 사진 준비 중… / 번역 중… / 완료 / 오류. */
+export function setPhotoStatus(text: string, kind: 'idle' | 'busy' | 'ok' | 'error'): void {
+  const pill = $('#photo-status')
+  pill.textContent = text
+  pill.dataset.kind = kind === 'ok' ? 'on' : kind === 'error' ? 'off' : 'idle'
+}
+
+/** Photo translation result: Korean on top, the Vietnamese it read below. */
+export function showPhotoResult(source: string, korean: string): void {
+  $('#photo-result').hidden = false
+  $('#photo-ko').textContent = korean
+  const vi = $('#photo-vi')
+  vi.textContent = source
+  vi.hidden = !source
 }
 
 /** Result of a "check key" button. */

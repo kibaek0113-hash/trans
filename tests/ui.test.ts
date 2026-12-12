@@ -17,9 +17,13 @@ import {
   setScene,
   setLensOptions,
   setPauseButton,
+  setPhotoStatus,
   setStatus,
+  setTtsOptions,
   showGroqChatModel,
   showKeyCheck,
+  showPhotoResult,
+  showTtsTest,
 } from '../src/ui'
 
 const html = readFileSync(join(process.cwd(), 'index.html'), 'utf8')
@@ -36,6 +40,9 @@ function mount(overrides: Partial<Settings> = {}) {
     onMicChange: vi.fn(),
     onScene: vi.fn(),
     onLens: vi.fn(),
+    onTts: vi.fn(),
+    onTtsTest: vi.fn(),
+    onPhoto: vi.fn(),
     onTogglePause: vi.fn(),
     onClear: vi.fn(),
     onSpeak: vi.fn(),
@@ -158,7 +165,6 @@ describe('phone screen', () => {
     document.querySelector<HTMLSelectElement>('#set-sensitivity')!.value = 'normal'
     document.querySelector<HTMLInputElement>('#set-live')!.checked = false
     document.querySelector<HTMLInputElement>('#set-mine')!.checked = true
-    document.querySelector<HTMLInputElement>('#set-speak')!.checked = false
     document.querySelector<HTMLFormElement>('#settings-form')!.dispatchEvent(new Event('submit'))
     const saved = handlers.onSave.mock.calls[0][0] as Settings
     expect(saved.groqKey).toBe('gsk_NEW')
@@ -168,7 +174,6 @@ describe('phone screen', () => {
     expect(saved.sensitivity).toBe('normal')
     expect(saved.livePreview).toBe(false)
     expect(saved.showMineOnLens).toBe(true)
-    expect(saved.autoSpeak).toBe(false)
     // The lens switches live outside the form; saving keeps what they show.
     expect(saved.bilingualLens).toBe(true)
     expect(saved.lensOrder).toBe('vi-ko')
@@ -337,6 +342,9 @@ describe('phone screen', () => {
       onMicChange: vi.fn(),
       onScene: vi.fn(),
       onLens: vi.fn(),
+      onTts: vi.fn(),
+      onTtsTest: vi.fn(),
+      onPhoto: vi.fn(),
       onTogglePause: vi.fn(),
       onClear: vi.fn(),
       onSpeak: vi.fn(),
@@ -346,5 +354,82 @@ describe('phone screen', () => {
     expect(document.querySelector<HTMLElement>('#preview-note')?.hidden).toBe(false)
     expect(document.querySelector<HTMLDetailsElement>('#lens-box')?.open).toBe(true)
     expect(document.querySelector<HTMLSelectElement>('#set-mic')?.value).toBe('browser')
+  })
+
+  it('reads both sides aloud with two switches and a sound test', () => {
+    const { handlers } = mount()
+    const ko = document.querySelector<HTMLInputElement>('#set-tts-ko')!
+    const vi = document.querySelector<HTMLInputElement>('#set-tts-vi')!
+    const rate = document.querySelector<HTMLInputElement>('#set-tts-rate')!
+    expect(ko.checked).toBe(false)
+    expect(vi.checked).toBe(false)
+
+    ko.checked = true
+    ko.dispatchEvent(new Event('change'))
+    expect(handlers.onTts).toHaveBeenCalledWith(expect.objectContaining({ ttsKo: true, ttsVi: false }))
+
+    vi.checked = true
+    vi.dispatchEvent(new Event('change'))
+    expect(handlers.onTts).toHaveBeenLastCalledWith(expect.objectContaining({ ttsKo: true, ttsVi: true }))
+
+    rate.value = '1.3'
+    rate.dispatchEvent(new Event('change'))
+    expect(handlers.onTts).toHaveBeenLastCalledWith(expect.objectContaining({ ttsRate: 1.3 }))
+
+    // happy-dom has no speech engine, which disables the test buttons; the
+    // wiring is what this checks, so re-enable them for the taps.
+    document.querySelector<HTMLButtonElement>('#tts-test-ko')!.disabled = false
+    document.querySelector<HTMLButtonElement>('#tts-test-vi')!.disabled = false
+    document.querySelector<HTMLButtonElement>('#tts-test-ko')!.click()
+    expect(handlers.onTtsTest).toHaveBeenCalledWith('ko')
+    document.querySelector<HTMLButtonElement>('#tts-test-vi')!.click()
+    expect(handlers.onTtsTest).toHaveBeenCalledWith('vi')
+
+    setTtsOptions({ ...DEFAULT_SETTINGS, ttsKo: true, ttsVi: false, ttsRate: 0.9 })
+    expect(ko.checked).toBe(true)
+    expect(vi.checked).toBe(false)
+    expect(rate.value).toBe('0.9')
+  })
+
+  it('disables the sound test when the WebView has no speech synthesis', () => {
+    mount()
+    expect(document.querySelector<HTMLButtonElement>('#tts-test-ko')!.disabled).toBe(true)
+    expect(document.querySelector<HTMLButtonElement>('#tts-test-vi')!.disabled).toBe(true)
+    expect(document.querySelector('#tts-test-note')?.textContent).toContain('이 화면에서는')
+  })
+
+  it('reports a sound test and the camera translation status', () => {
+    mount()
+    showTtsTest('한국어 음성으로 읽습니다.', 'ok')
+    expect(document.querySelector('#tts-test-note')?.textContent).toContain('한국어 음성')
+    expect(document.querySelector('#tts-test-note')?.getAttribute('data-kind')).toBe('ok')
+
+    setPhotoStatus('번역 중…', 'busy')
+    expect(document.querySelector('#photo-status')?.textContent).toBe('번역 중…')
+    setPhotoStatus('Groq · 완료', 'ok')
+    expect(document.querySelector('#photo-status')?.getAttribute('data-kind')).toBe('on')
+    setPhotoStatus('키를 넣어 주세요', 'error')
+    expect(document.querySelector('#photo-status')?.getAttribute('data-kind')).toBe('off')
+  })
+
+  it('shows a photo translation in Korean with the Vietnamese it read', () => {
+    mount()
+    expect(document.querySelector<HTMLElement>('#photo-result')!.hidden).toBe(true)
+    showPhotoResult('Phở bò — 50.000đ', '쌀국수 — 50,000동')
+    expect(document.querySelector<HTMLElement>('#photo-result')!.hidden).toBe(false)
+    expect(document.querySelector('#photo-ko')?.textContent).toBe('쌀국수 — 50,000동')
+    expect(document.querySelector('#photo-vi')?.textContent).toBe('Phở bò — 50.000đ')
+    showPhotoResult('', '메뉴를 읽지 못했습니다')
+    expect(document.querySelector<HTMLElement>('#photo-vi')!.hidden).toBe(true)
+  })
+
+  it('opens the camera picker from the photo button', () => {
+    mount()
+    const input = document.querySelector<HTMLInputElement>('#photo-input')!
+    expect(input.accept).toBe('image/*')
+    expect(input.getAttribute('capture')).toBe('environment')
+    const click = vi.spyOn(input, 'click')
+    document.querySelector<HTMLButtonElement>('#photo-btn')!.click()
+    expect(click).toHaveBeenCalled()
   })
 })

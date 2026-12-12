@@ -43,6 +43,22 @@
       <p id="mic-note" class="note">말해 보세요. 막대가 움직이면 마이크가 소리를 받고 있습니다.</p>
     </section>
 
+    <section class="card photo">
+      <div class="row between">
+        <h2>사진으로 번역</h2>
+        <span id="photo-status" class="pill">대기</span>
+      </div>
+      <button id="photo-btn" class="primary photo-btn" type="button">📷 사진/카메라 번역</button>
+      <input id="photo-input" type="file" accept="image/*" capture="environment" hidden />
+      <div id="photo-result" hidden>
+        <p id="photo-ko" class="photo-ko"></p>
+        <p id="photo-vi" class="note" lang="vi"></p>
+      </div>
+      <p class="note">
+        베트남어 메뉴·간판·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 사진은 기기에서 줄여서 바로 번역합니다.
+      </p>
+    </section>
+
     <section class="card scene">
       <h2>듣는 상황</h2>
       <div class="seg" role="tablist" aria-label="듣는 상황">
@@ -92,6 +108,25 @@
         <input id="set-mine" type="checkbox" /> 내 한국어 → 베트남어도 안경에 띄우기
       </label>
       <p id="lens-note" class="note"></p>
+    </section>
+
+    <section class="card tts">
+      <h2>음성 읽기 (이어폰 · 스피커)</h2>
+      <label class="check">
+        <input id="set-tts-ko" type="checkbox" /> 상대 말(베트남어) → 한국어로 읽어주기
+      </label>
+      <label class="check">
+        <input id="set-tts-vi" type="checkbox" /> 내 말(한국어) → 베트남어로 읽어주기
+      </label>
+      <label class="rate">
+        읽기 속도
+        <input id="set-tts-rate" type="range" min="0.5" max="1.5" step="0.05" />
+      </label>
+      <div class="row">
+        <button id="tts-test-ko" class="ghost" type="button">🔊 한국어 소리 테스트</button>
+        <button id="tts-test-vi" class="ghost" type="button">🔊 베트남어 소리 테스트</button>
+      </div>
+      <p id="tts-test-note" class="note">블루투스 이어폰을 끼우면 상대방/내가 소리로 바로 들을 수 있습니다.</p>
     </section>
 
     <section id="show-card" class="card show" hidden>
@@ -241,11 +276,6 @@
         </label>
         <label class="check">
           <input id="set-live" type="checkbox" /> 동시통역처럼 말하는 도중에도 자막 갱신 (Deepgram은 약 0.7초마다)
-        </label>
-        <label class="check"><input id="set-speak" type="checkbox" /> 내 말의 베트남어 번역을 자동으로 읽어주기</label>
-        <label>
-          읽기 속도
-          <input id="set-rate" type="range" min="0.5" max="1.5" step="0.1" />
         </label>
         <button type="submit" class="primary">저장하고 다시 연결</button>
         <p id="save-note" class="note"></p>

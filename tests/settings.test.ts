@@ -43,6 +43,21 @@ describe('parseSettings', () => {
     expect(parseSettings(JSON.stringify({ listenScene: 'x' })).listenScene).toBe('conversation')
   })
 
+  it('starts voice reading switched off, on the phone TTS voices', () => {
+    expect(DEFAULT_SETTINGS.ttsKo).toBe(false)
+    expect(DEFAULT_SETTINGS.ttsVi).toBe(false)
+    expect(DEFAULT_SETTINGS.ttsRate).toBe(1.05)
+    const on = parseSettings(JSON.stringify({ ttsKo: true, ttsVi: true, ttsRate: 1.2 }))
+    expect(on.ttsKo).toBe(true)
+    expect(on.ttsVi).toBe(true)
+    expect(on.ttsRate).toBe(1.2)
+    // The old autoSpeak switch also turned on Korean recognition, so it does
+    // not silently switch the new voice reading on.
+    expect(parseSettings(JSON.stringify({ autoSpeak: true })).ttsVi).toBe(false)
+    // The wearer's old reading speed is still their choice.
+    expect(parseSettings(JSON.stringify({ speechRate: 0.8 })).ttsRate).toBe(0.8)
+  })
+
   it('keeps valid values and repairs invalid ones', () => {
     const s = parseSettings(
       JSON.stringify({
@@ -52,7 +67,7 @@ describe('parseSettings', () => {
         mode: 'x',
         micSource: 'x',
         sensitivity: 'x',
-        speechRate: 9,
+        ttsRate: 9,
       }),
     )
     expect(s.engine).toBe('groq')
@@ -61,7 +76,7 @@ describe('parseSettings', () => {
     expect(s.mode).toBe('vnOnly')
     expect(s.micSource).toBe('phone')
     expect(s.sensitivity).toBe('high')
-    expect(s.speechRate).toBe(DEFAULT_SETTINGS.speechRate)
+    expect(s.ttsRate).toBe(DEFAULT_SETTINGS.ttsRate)
   })
 
   it('migrates settings saved by the old Gemini-only build', () => {
