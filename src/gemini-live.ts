@@ -750,7 +750,9 @@ export function startGeminiLiveStream(
       inbox.push({ data: ev?.data, sock })
       if (draining) return
       draining = true
-      void drainInbox()
+      void drainInbox().catch(() => {
+        draining = false
+      })
     }
     sock.onerror = () => {
       /* onclose follows and carries the decision */
@@ -944,7 +946,11 @@ export function startGeminiLiveStream(
         const ev = parseLiveMessage(isBlobData(data) ? await liveFrameData(data) : data)
         // The socket was replaced or closed while the frame was being read.
         if (socket !== sock) continue
-        onData(ev)
+        try {
+          onData(ev)
+        } catch {
+          /* one bad frame must not stop the frames after it */
+        }
       }
     } finally {
       draining = false
