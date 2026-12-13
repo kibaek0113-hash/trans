@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#0e1110" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230e1110'/%3E%3Cg fill='none' stroke='%235fe08a' stroke-width='2.5'%3E%3Ccircle cx='11' cy='17' r='5'/%3E%3Ccircle cx='21' cy='17' r='5'/%3E%3Cpath d='M16 17h0M6 15l2-4h16l2 4'/%3E%3C/g%3E%3C/svg%3E"
+    />
+    <title>다국어 통역 · Even G2 Trans</title>
+    <script type="module" crossorigin src="./assets/index-CBtXkVXm.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B8xoekOm.css">
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <h1>다국어 통역</h1>
+        <div id="status" data-kind="idle">시작하는 중…</div>
+      </div>
+      <button id="pause-btn" type="button">일시정지</button>
+    </header>
+
+    <p id="preview-note" class="note" hidden>
+      브라우저 미리보기입니다. 실제 안경 대신 아래 “렌즈 미리보기”에 자막이 나오고, 이 기기의 마이크를 씁니다.
+      미리보기를 한 번 누르면 안경 탭, 두 번 누르면 두 번 탭과 같습니다.
+    </p>
+
+    <section class="card lang">
+      <div class="row between">
+        <h2>상대방 언어</h2>
+        <span id="target-pill" class="pill">베트남어</span>
+      </div>
+      <select id="set-target" aria-label="상대방 언어"></select>
+      <p id="target-note" class="note"></p>
+    </section>
+
+    <section class="card mic">
+      <div class="row between">
+        <h2>마이크</h2>
+        <span id="mic-live" class="pill">대기</span>
+      </div>
+      <div class="seg" role="tablist" aria-label="마이크 선택">
+        <button id="mic-phone" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b>휴대폰 마이크</b>
+          <small>인식률 추천 · 폰을 상대 쪽으로</small>
+        </button>
+        <button id="mic-glasses" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b>안경 마이크 (G2)</b>
+          <small>시끄러운 곳에서는 약함</small>
+        </button>
+      </div>
+      <div class="meter" aria-hidden="true"><div id="meter-fill"></div></div>
+      <p id="mic-note" class="note">말해 보세요. 막대가 움직이면 마이크가 소리를 받고 있습니다.</p>
+    </section>
+
+    <section class="card photo">
+      <div class="row between">
+        <h2>사진으로 번역</h2>
+        <span id="photo-status" class="pill">대기</span>
+      </div>
+      <div class="row">
+        <button id="photo-btn" class="primary photo-btn" type="button">📷 바로 찍어 번역</button>
+        <button id="album-btn" class="ghost photo-btn" type="button">🖼️ 앨범에서 고르기</button>
+      </div>
+      <div id="camera-box" class="camera-box" hidden>
+        <video id="camera-video" playsinline muted autoplay></video>
+        <p id="camera-note" class="note">카메라를 여는 중…</p>
+        <div class="row">
+          <button id="camera-shot" class="primary" type="button">📸 찰칵 찍어 번역</button>
+          <button id="camera-close" class="ghost" type="button">닫기</button>
+        </div>
+        <button id="camera-device" class="link" type="button">기기 카메라 앱으로 찍기</button>
+      </div>
+      <input id="photo-input" type="file" accept="image/*" capture="environment" hidden />
+      <input id="album-input" type="file" accept="image/*" hidden />
+      <div id="photo-result" hidden>
+        <p id="photo-ko" class="photo-ko"></p>
+        <p id="photo-vi" class="note" lang="vi"></p>
+      </div>
+      <p id="photo-error" class="error" hidden></p>
+      <button id="relay-btn" class="ghost photo-btn" type="button" hidden>
+        📡 잠금없이 사진 받기 (2분 대기)
+      </button>
+      <p id="relay-note" class="note" hidden></p>
+      <p id="photo-note" class="note">
+        메뉴·간판·라벨·화면을 찍으면 한국어 번역이 안경과 폰에 나옵니다. 📷 바로 찍으면 이 화면 안에서 찍어 바로
+        번역합니다. 카메라가 열리지 않으면 “🖼️ 앨범에서 고르기”를 쓰세요.
+      </p>
+    </section>
+
+    <section class="card scene">
+      <h2>듣는 상황</h2>
+      <div class="seg" role="tablist" aria-label="듣는 상황">
+        <button id="scene-talk" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b>대화 모드</b>
+          <small>앞사람과 이야기 · 소음은 걸러냄</small>
+        </button>
+        <button id="scene-tv" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b>방송 · 멀리 듣기</b>
+          <small>TV·방송·먼 말도 작게 놓치지 않음</small>
+        </button>
+      </div>
+      <p id="scene-note" class="note"></p>
+    </section>
+
+    <section class="card">
+      <h2>안경에 띄울 말</h2>
+      <div class="seg" role="tablist" aria-label="번역 모드">
+        <button id="mode-vn" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b>상대 말만 안경에</b>
+          <small>상대 말 → 한국어만 렌즈로</small>
+        </button>
+        <button id="mode-both" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b>내 말도 폰에 표시</b>
+          <small>내 한국어 → 상대 언어를 폰에 크게</small>
+        </button>
+      </div>
+      <p id="mode-desc" class="note"></p>
+    </section>
+
+    <section class="card lens-opt">
+      <h2>안경 자막 순서</h2>
+      <div class="seg" role="tablist" aria-label="안경 자막 줄 수">
+        <button id="density-compact" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b>간단히 (4줄 화면)</b>
+          <small>최근 자막만 크게 · 쓸면 지난 말</small>
+        </button>
+        <button id="density-full" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b>많이 (9줄 화면)</b>
+          <small>한 화면에 9줄 · 쓸면 지난 말</small>
+        </button>
+      </div>
+      <p id="density-note" class="note"></p>
+      <label class="check">
+        <input id="set-bilingual" type="checkbox" checked /> 안경에 원문 + 번역 같이 보기
+      </label>
+      <div id="order-seg" class="seg" role="tablist" aria-label="자막 순서">
+        <button id="order-vi-ko" class="seg-btn" type="button" role="tab" aria-selected="true">
+          <b id="order-vi-ko-label">원문 위 · 한국어 아래</b>
+          <small>상대가 한 말이 먼저</small>
+        </button>
+        <button id="order-ko-vi" class="seg-btn" type="button" role="tab" aria-selected="false">
+          <b id="order-ko-vi-label">한국어 위 · 원문 아래</b>
+          <small>번역이 먼저</small>
+        </button>
+      </div>
+      <label class="check">
+        <input id="set-mine" type="checkbox" /> <span id="mine-label">내 한국어 → 상대 언어도 안경에 띄우기</span>
+      </label>
+      <label class="check">
+        <input id="set-autoclear" type="checkbox" checked /> 10초 말 없으면 안경 화면 비우기
+      </label>
+      <p id="lens-note" class="note"></p>
+    </section>
+
+    <section class="card tts">
+      <h2>음성 읽기 (이어폰 · 스피커)</h2>
+      <label class="check">
+        <input id="set-tts-ko" type="checkbox" /> <span id="tts-ko-label">상대 말 → 한국어로 읽어주기</span>
+      </label>
+      <label class="check">
+        <input id="set-tts-vi" type="checkbox" /> <span id="tts-target-label">내 말(한국어) → 상대 언어로 읽어주기</span>
+      </label>
+      <label class="rate">
+        읽기 속도
+        <input id="set-tts-rate" type="range" min="0.5" max="1.5" step="0.05" />
+      </label>
+      <div class="row">
+        <button id="tts-test-ko" class="ghost" type="button">🔊 한국어 소리 테스트</button>
+        <button id="tts-test-vi" class="ghost" type="button">🔊 베트남어 소리 테스트</button>
+      </div>
+      <div class="row">
+        <button id="tts-stop-btn" class="ghost" type="button" disabled>⏹ 정지</button>
+        <span class="note inline">안경 다리 두 번 탭으로도 멈춥니다.</span>
+      </div>
+      <p id="tts-test-note" class="note">블루투스 이어폰을 끼우면 상대방/내가 소리로 바로 들을 수 있습니다.</p>
+      <p id="tts-webhook-note" class="note"></p>
+    </section>
+
+    <section id="show-card" class="card show" hidden>
+      <h2 id="show-title">상대에게 보여주기</h2>
+      <p id="show-vi" class="vi placeholder" lang="vi">한국어로 말하면 상대 언어 번역이 여기에 크게 나옵니다.</p>
+      <p id="show-ko" class="ko-small"></p>
+      <div class="row">
+        <button id="speak-btn" type="button" disabled>🔊 다시 읽기</button>
+        <button id="big-btn" type="button" disabled>크게 보기</button>
+      </div>
+      <p id="tts-note" class="note"></p>
+    </section>
+
+    <section class="card">
+      <div class="row between">
+        <h2>대화</h2>
+        <div class="row">
+          <button id="summary-btn" class="ghost" type="button">📝 요약</button>
+          <button id="copy-btn" class="ghost" type="button">📋 복사</button>
+          <button id="clear-btn" class="link" type="button">지우기</button>
+        </div>
+      </div>
+      <label class="check">
+        <input id="set-replies" type="checkbox" /> 💬 상대 말에 추천 답장 + 한글 발음 보기
+      </label>
+      <p id="reply-help" class="note"></p>
+      <label class="check">
+        <input id="set-krw" type="checkbox" checked /> 💰 현지 화폐 → 원화 환산 (약 …원)
+      </label>
+      <div class="row">
+        <button id="rates-refresh-btn" class="link" type="button">🔄 환율 새로고침</button>
+        <span id="rates-note" class="note inline"></span>
+      </div>
+      <p id="krw-note" class="note"></p>
+      <p id="reply-note" class="note" hidden></p>
+      <p id="copy-note" class="note" hidden></p>
+      <div id="summary-card" hidden>
+        <div class="row between">
+          <h3>대화 요약</h3>
+          <button id="summary-lens-btn" class="link" type="button">👓 안경에 띄우기</button>
+        </div>
+        <p id="summary-text"></p>
+      </div>
+      <div id="log" aria-live="polite"></div>
+      <p class="note">흐린 말풍선은 선택한 언어가 아니라서 안경에 띄우지 않은 말입니다.</p>
+    </section>
+
+    <details id="settings-box" class="card">
+      <summary>설정 · 번역 엔진과 API 키</summary>
+      <form id="settings-form">
+        <label>
+          번역 엔진
+          <select id="set-engine">
+            <option value="deepgram">Deepgram 실시간 (0.5초·추천)</option>
+            <option value="gemini-live">Gemini 4 Live (실시간 통역)</option>
+            <option value="groq">Groq (무료)</option>
+            <option value="gemini">Gemini (무료)</option>
+          </select>
+          <small>
+            <b>Deepgram</b>은 말하는 도중에 바로 알아듣고(약 0.5초) 번역합니다. 무료 크레딧 키 하나면 되고, 번역은 저장된
+            Groq 키가 있으면 그것으로, 없으면 무료 공개 번역으로 합니다. <b>Groq</b>은 카드 없이 무료이고 베트남에서도 그대로
+            됩니다(구글 Gemini는 “User location is not supported”가 뜰 수 있음). 문장이 끝난 뒤 번역되는 방식입니다.
+            인식 언어는 맨 위 <b>상대방 언어</b>에서 고른 언어입니다(자동 감지 포함).
+          </small>
+        </label>
+
+        <div id="deepgram-fields">
+          <label>
+            Deepgram API 키
+            <span class="field">
+              <input
+                id="set-deepgram-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Deepgram 키 (console.deepgram.com)"
+              />
+              <button type="button" class="link key-toggle" data-for="set-deepgram-key">보기</button>
+            </span>
+            <small>
+              <b>console.deepgram.com</b> 에서 구글 계정으로 로그인 → API Keys → Create Key($200 무료 크레딧, 카드 불필요).
+              키는 이 기기에만 저장됩니다. 번역에 쓸 Groq 키는 아래 Groq 칸에 따로 넣어 두면 Deepgram이 그대로 씁니다.
+            </small>
+          </label>
+          <div class="row">
+            <button id="deepgram-check-btn" type="button" class="ghost">Deepgram 키 확인</button>
+            <span id="deepgram-check-note" class="note inline"></span>
+          </div>
+          <details class="sub">
+            <summary>Deepgram 모델 (보통 그대로)</summary>
+            <label>
+              음성인식 모델
+              <input id="set-deepgram-model" type="text" autocomplete="off" spellcheck="false" />
+              <small>기본 <code>nova-3</code> (선택한 언어의 스트리밍 인식, 자동 감지는 <code>multi</code>). 그 모델을 쓸 수 없는 계정이면 <code>nova-2</code>로 자동 전환합니다.</small>
+            </label>
+          </details>
+        </div>
+
+        <div id="groq-fields">
+          <label>
+            Groq API 키
+            <span class="field">
+              <input
+                id="set-groq-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="gsk_… (console.groq.com/keys)"
+              />
+              <button type="button" class="link key-toggle" data-for="set-groq-key">보기</button>
+            </span>
+            <small>
+              <b>console.groq.com/keys</b> 에서 구글 계정으로 로그인 → “Create API Key”. 카드 등록 없이 무료이고
+              베트남에서도 됩니다. 키는 이 기기에만 저장됩니다.
+            </small>
+          </label>
+          <div class="row">
+            <button id="groq-check-btn" type="button" class="ghost">Groq 키 확인</button>
+            <span id="groq-check-note" class="note inline"></span>
+          </div>
+          <details class="sub">
+            <summary>Groq 모델 (보통 그대로)</summary>
+            <label>
+              음성인식 모델
+              <input id="set-groq-stt" type="text" autocomplete="off" spellcheck="false" />
+            </label>
+            <label>
+              번역 모델
+              <input id="set-groq-chat" type="text" autocomplete="off" spellcheck="false" />
+              <small>기본 <code>openai/gpt-oss-120b</code> — Groq이 권장하는 무료 번역 모델. 이 모델을 쓸 수 없는 계정이면 쓸 수 있는 가장 좋은 번역 모델로 자동 전환합니다. 말하는 중 임시 자막은 빠른 <code>openai/gpt-oss-20b</code>로 만듭니다.</small>
+            </label>
+          </details>
+        </div>
+
+        <div id="gemini-fields">
+          <label>
+            Gemini API 키
+            <span class="field">
+              <input
+                id="set-key"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="AIza… (aistudio.google.com/apikey)"
+              />
+              <button type="button" class="link key-toggle" data-for="set-key">보기</button>
+            </span>
+            <small>구글 계정으로 <b>aistudio.google.com/apikey</b> 에서 무료로 받습니다. 베트남에서는 막힐 수 있습니다.</small>
+          </label>
+          <div class="row">
+            <button id="check-btn" type="button" class="ghost">Gemini 키 확인</button>
+            <span id="check-note" class="note inline"></span>
+          </div>
+          <label>
+            Gemini 모델
+            <input id="set-model" type="text" autocomplete="off" spellcheck="false" />
+          </label>
+        </div>
+
+        <div id="gemini-live-fields">
+          <p class="note">
+            <b>Gemini 4 Live</b>는 위 Gemini 키로 <code>gemini-4-live-translate</code> 실시간 통역 세션을 엽니다. 상대가
+            말을 마치기 전에 번역이 시작되고, 안경 자막은 모델이 함께 보내는 <b>한국어 전사</b>로 채워집니다(약 1초).
+            이 엔진은 <b>통역 음성도 직접</b> 만들어 내므로, 아래 “음성 읽기”의 <b>상대 말 → 한국어로 읽어주기</b>가 켜져
+            있으면 그 목소리가 이어폰으로 바로 나오고 휴대폰은 같은 줄을 다시 읽지 않습니다. 무료 등급도 있지만 분당
+            사용량 한도가 있어, 한도에 닿으면 Groq·Deepgram으로 바꾸라는 안내가 뜽니다.
+          </p>
+          <details class="sub">
+            <summary>모델 (보통 그대로)</summary>
+            <label>
+              실시간 통역 모델
+              <input id="set-gemini-live-model" type="text" autocomplete="off" spellcheck="false" />
+              <small>기본 <code>gemini-4-live-translate</code>. 구글이 모델 이름을 바꾸면 여기만 고치면 됩니다.</small>
+            </label>
+          </details>
+        </div>
+
+        <label>
+          마이크
+          <select id="set-mic">
+            <option value="phone">휴대폰 마이크 (인식률 추천)</option>
+            <option value="glasses">안경 마이크 (G2)</option>
+          </select>
+        </label>
+        <label>
+          마이크 민감도
+          <select id="set-sensitivity">
+            <option value="high">높음 (기본 · 작은 소리도 잡음)</option>
+            <option value="normal">보통</option>
+            <option value="low">낮음 (시끄러운 곳)</option>
+          </select>
+        </label>
+        <label class="check">
+          <input id="set-live" type="checkbox" /> 동시통역처럼 말하는 도중에도 자막 갱신 (Deepgram은 약 0.7초마다)
+        </label>
+
+        <fieldset class="relay-fields">
+          <legend>중계 서버 · 잠금 없이 사진 받기 (선택)</legend>
+          <small>
+            폰을 잠가도 사진을 찍어 번역하려면, 이 폰만의 중계 방이 필요합니다. Vercel에 올린
+            <code>api/relay.js</code> 주소와 이 폰만의 토큰을 넣으면 사진 카드에 “📡 잠금없이 사진 받기”가 생깁니다.
+            둘 다 비우면 이 기능은 꺼집니다.
+          </small>
+          <label>
+            중계 서버 주소
+            <input
+              id="set-relay-url"
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://txdenton.vercel.app"
+            />
+            <small>주소 뒤의 <code>/api/relay</code> 는 붙여도 붙이지 않아도 됩니다.</small>
+          </label>
+          <label>
+            내 토큰 (6자 이상)
+            <span class="field">
+              <input
+                id="set-relay-token"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="토큰 만들기를 누르세요"
+              />
+              <button id="relay-token-gen" type="button" class="ghost">토큰 만들기</button>
+            </span>
+          </label>
+          <div class="row">
+            <button id="relay-check-btn" type="button" class="ghost">중계 서버 확인</button>
+            <span id="relay-check-note" class="note inline"></span>
+          </div>
+          <label>
+            MacroDroid 이어폰 읽기 웹훅 주소 (선택)
+            <input
+              id="set-tts-webhook"
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://trigger.macrodroid.com/..."
+            />
+            <small>
+              Even 앱 화면에는 음성 엔진이 없습니다. 이 주소를 넣으면 번역을 폰의 음성으로 읽어 이어폰으로 들려줍니다
+              (번역 본문만, <code>text=</code> 같은 꼬리표 없이 POST). 정지·두 번 탭은 같은 주소로
+              <code>__STOP__</code> 을 보냅니다.
+            </small>
+          </label>
+        </fieldset>
+
+        <button type="submit" class="primary">저장하고 다시 연결</button>
+        <p id="save-note" class="note"></p>
+      </form>
+    </details>
+
+    <details id="lens-box" class="card">
+      <summary>렌즈 미리보기</summary>
+      <div id="lens-preview" title="클릭: 탭 · 더블클릭: 두 번 탭">
+        <div class="lens-status"></div>
+        <div class="lens-body"></div>
+      </div>
+      <small>
+        렌즈는 576×288 픽셀이고 한 줄에 한글 40자, 알파벳 55자 남짓이 들어갑니다. 위에서 “원문 + 번역 같이
+        보기”를 켜면 두 줄로, 끄면 한국어 번역만 한 줄로 나옵니다. 말하는 도중에는 번역 줄 끝에 … 가 붙은 채로
+        먼저 올라가고, 문장이 끝나면 정리됩니다. 새 자막이 맨 위에 뜨고, <b>안경테를 앞뒤로 쓸면 안경이 직접
+        스크롤</b>해 지난 말(최근 약 950자)까지 내려가 볼 수 있습니다. 사진 번역이 길면 그 아래로 쓸어서 끝까지
+        읽으면 됩니다(미리보기는 휠 스크롤). 키릴·그리스·태국·아랍·인도·일본어·중국어 글자는 안경 폰트에
+        없어서 안경에는 한국어만 나가고 원문은 폰 화면에 남습니다. 안경 다리를 톡 누르면 일시정지, 두 번
+        탭하면 읽기를 멈춥니다. 말이 없으면 위에서 고른 시간(기본 10초) 뒤 안경 화면을 비우며, 사진 번역도
+        같은 시간 뒤에 비웁니다.
+      </small>
+    </details>
+
+    <div id="big-view" hidden>
+      <p id="big-text" lang="vi"></p>
+      <small>화면을 누르면 닫힙니다</small>
+    </div>
+
+  </body>
+</html>
