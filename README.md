@@ -9,6 +9,9 @@ Even Realities G2 안경용 웹앱(Even Hub 플러그인)입니다.
 **1.3.7**은 웹훅을 저장한 뒤에도 Even 앱 화면에서 잠겨 있던 `🔊 소리 테스트`·`🔊 다시 읽기`를 바로 켭니다.
 **1.3.8**은 **안경테 스크롤**을 넣었습니다: 지나간 자막과 긴 사진 번역을 안경테를 앞뒤로 쓸어 되짚어 볼 수 있습니다.
 **1.3.9**는 번역 엔진에 **`Gemini 4 Live (실시간 통역)`** 을 더했습니다 — 삼성·젠틀몬스터 안경이 쓰는 구글 `gemini-4-live-translate` 와 같은 실시간 통역 엔진입니다.
+**1.3.10**은 그 엔진의 `setup`을 구글 문서 그대로(`inputAudioTranscription: {}`) 맞추고, **키 확인이 어느 단계에서 멈췄는지** 두 가지 문구로 나눠 보여 줍니다.
+
+- **Gemini 4 Live 키 확인 단계 구분(1.3.10)**: 1.3.9는 상대 언어를 골랐을 때 `inputAudioTranscription` 안에 `languageCodes` 힌트를 넣어 보냈는데, 이는 공식 `setup`에 없는 필드입니다. 1.3.10은 언어를 골라도 **`inputAudioTranscription: {}`** 로 고정해 문서와 똑같이 보냅니다(모델이 들은 언어를 스스로 알아듣고, 번역 방향은 언제나 한국어). 그리고 `Gemini 4 Live`의 **키 확인**이 멈출 때 어디서 멈췄는지 나눠 알려 줍니다 — ① 서버 연결(WebSocket)이 열리기 전에 끝나면 **"Gemini Live 서버 연결(WebSocket) 시간이 초과됐습니다. 네트워크/VPN 상태를 확인하세요."**, ② 연결은 열렸는데 설정 응답이 없으면 **"Gemini Live 연결은 열렸지만 설정(setupComplete) 응답이 없습니다."** 그래서 VPN·차단이 문제인지 키·모델이 문제인지 화면에서 바로 구분됩니다.
 
 - **Gemini 4 Live 실시간 통역(1.3.9)**: 설정의 **번역 엔진**에서 `Gemini 4 Live (실시간 통역)`을 고르면, 이미 저장한 **Gemini API 키**로 구글 Live API(`gemini-4-live-translate`) 세션을 엽니다. 상대가 말을 마치기 전에 번역이 시작되고, 안경 자막은 모델이 함께 보내는 **한국어 전사(outputAudioTranscription)** 로 약 1초 만에 채워지며, 말하는 동안 계속 갱신됩니다. 서버가 내려주는 **24kHz 한국어 통역 음성**은 `음성 읽기 → 상대 말 → 한국어로 읽어주기`가 켜져 있을 때 이어폰으로 바로 재생되고(휴대폰이 같은 줄을 다시 읽지 않음), **안경 두 번 탭·⏹ 정지**는 그 소리를 즉시 끊습니다. 무료 등급도 있지만 분당 토큰 한도가 있어, 429·1013 같은 한도 오류나 연결 끊김은 **한국어 상태 문구**로 알리고 `Groq`·`Deepgram`으로 바꾸라고 안내하며, 세션이 60분 한도에 닿으면 새 세션을 자동으로 엽니다. 앱의 원칙은 그대로입니다 — **고른 상대 언어가 아닌 말(영어 TV 등)은 자막에도 이어폰에도 올리지 않습니다**.
 
@@ -174,7 +177,7 @@ npm run build      # dist/ (상대 경로 base './')
 - **언어 감지**: `자동 감지`는 스크립트로 언어를 판별합니다(라틴 문자는 베트남어 표시가 있으면 베트남어, 없으면 영어). 짧은 문장은 잘못 잡을 수 있으니 상대 언어를 알면 골라 두는 편이 정확합니다.
 - **번역 답**은 JSON 모드 없이 **평문 한 문장**으로 받습니다. 모델이 JSON·코드블록·따옴표로 감싸 보내면 앱이 벗겨서 렌즈에 올립니다. 빈 답이면 같은 모델에 한 번 더, 다른 모델, 무료 공개 번역(Google `translate.googleapis.com` → MyMemory) 순으로 시도하고, 모두 비었을 때만 `[원문]`을 남깁니다.
 - Groq 무료 등급은 **분당 요청 수 제한**이 있습니다. 걸리면 스냅샷만 잠시 쉬고, 문장 번역은 폰 화면 안내와 함께 잠시 뒤 다시 됩니다.
-- **Gemini 4 Live(1.3.9)**: 구글 공식 문서(`aistudio.google.com/docs/live-api/live-translate`)의 규격 그대로입니다 — 엔드포인트 `wss://generativelanguage.googleapis.com/ws/…/BidiGenerateContent?key=…`, `setup`에 `translationConfig.targetLanguageCode: "ko"`·`echoTargetLanguage: false`, `inputAudioTranscription`·`outputAudioTranscription`, 입력 16kHz·출력 24kHz PCM. 모델은 **Live API(WebSocket) 전용**이라 `generateContent`로는 부를 수 없고, 세션은 **60분**(끝나기 약 50초 전 `GoAway` → 앱이 새 세션을 엶)이며 **클라이언트가 120초 조용하면 1008로 닫힙니다**(그래서 일시정지하면 앱이 세션을 정리하고 다시 시작할 때 새로 엽니다). 무료 등급은 분당 20,000 토큰이고, 한도에 닿으면 429/1013으로 알려 줍니다. 상대 언어 힌트는 전사에만 쓰고, **번역 방향은 언제나 한국어**입니다. 내 한국어 → 상대 언어는 이 엔진에서 모델이 말하지 않으므로(`echoTargetLanguage: false`) 저장된 Groq 키 또는 무료 공개 번역으로 폰 카드에만 만듭니다.
+- **Gemini 4 Live(1.3.9)**: 구글 공식 문서(`aistudio.google.com/docs/live-api/live-translate`)의 규격 그대로입니다 — 엔드포인트 `wss://generativelanguage.googleapis.com/ws/…/BidiGenerateContent?key=…`, `setup`에 `translationConfig.targetLanguageCode: "ko"`·`echoTargetLanguage: false`, `inputAudioTranscription`·`outputAudioTranscription`, 입력 16kHz·출력 24kHz PCM. 모델은 **Live API(WebSocket) 전용**이라 `generateContent`로는 부를 수 없고, 세션은 **60분**(끝나기 약 50초 전 `GoAway` → 앱이 새 세션을 엶)이며 **클라이언트가 120초 조용하면 1008로 닫힙니다**(그래서 일시정지하면 앱이 세션을 정리하고 다시 시작할 때 새로 엽니다). 무료 등급은 분당 20,000 토큰이고, 한도에 닿으면 429/1013으로 알려 줍니다. 상대 언어 힌트는 보내지 않고(1.3.10) 전사에 쓰이는 언어는 모델이 판단하며, **번역 방향은 언제나 한국어**입니다. 내 한국어 → 상대 언어는 이 엔진에서 모델이 말하지 않으므로(`echoTargetLanguage: false`) 저장된 Groq 키 또는 무료 공개 번역으로 폰 카드에만 만듭니다.
 - Gemini는 베트남 네트워크에서 “User location is not supported”로 막힐 수 있어 Groq이 기본입니다.
 - Groq/Gemini 무료 등급으로 보낸 음성·사진은 서비스 개선에 쓰일 수 있습니다. 민감한 대화에는 유료 등급 사용을 권장합니다.
 - API 키는 이 기기(Even 앱 저장소 + WebView localStorage)에만 저장됩니다. 키가 든 폰을 남에게 넘기지 마세요.

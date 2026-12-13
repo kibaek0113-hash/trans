@@ -152,7 +152,7 @@ describe('buildLiveSetup', () => {
     const msg = buildLiveSetup({ targetLang: 'vi' }) as {
       setup: {
         model: string
-        inputAudioTranscription: { languageCodes?: string[] }
+        inputAudioTranscription: Record<string, unknown>
         outputAudioTranscription: unknown
         generationConfig: {
           responseModalities: string[]
@@ -169,15 +169,22 @@ describe('buildLiveSetup', () => {
     })
     // Empty objects are what switch the transcripts on.
     expect(msg.setup.outputAudioTranscription).toEqual({})
-    expect(msg.setup.inputAudioTranscription).toEqual({ languageCodes: ['vi-VN'] })
+    expect(msg.setup.inputAudioTranscription).toEqual({})
     expect(msg.setup.systemInstruction.parts[0].text).toContain('Korean')
   })
 
-  it('sends no language hint when the other person is detected automatically', () => {
-    const msg = buildLiveSetup({ targetLang: 'auto' }) as {
-      setup: { inputAudioTranscription: { languageCodes?: string[] } }
+  it('keeps inputAudioTranscription as the docs\u2019 empty object for every language (1.3.10)', () => {
+    // The official live-translate setup has `inputAudioTranscription: {}`: a
+    // `languageCodes` hint inside it was the non-standard field 1.3.9 sent for
+    // a chosen language, and 1.3.10 sends none — `auto` or `vi` alike.
+    for (const targetLang of ['auto', 'vi', 'en', 'ja', '', undefined]) {
+      const msg = buildLiveSetup(targetLang === undefined ? {} : { targetLang }) as {
+        setup: { inputAudioTranscription: Record<string, unknown> }
+      }
+      expect(msg.setup.inputAudioTranscription).toEqual({})
     }
-    expect(msg.setup.inputAudioTranscription).toEqual({})
+    const raw = JSON.stringify(buildLiveSetup({ targetLang: 'vi' }))
+    expect(raw).not.toContain('languageCodes')
   })
 
   it('accepts a model id with or without the models/ prefix', () => {
@@ -530,7 +537,10 @@ describe('checkGeminiLiveKey', () => {
     const p = checkGeminiLiveKey('AIza_live', make, 1000)
     const s = sockets[0]!
     s.open()
-    expect((s.frames()[0] as { setup: unknown }).setup).toBeTruthy()
+    const setup = (s.frames()[0] as { setup: { inputAudioTranscription: unknown } }).setup
+    expect(setup).toBeTruthy()
+    // 1.3.10: the check sends the docs' setup, with no input language hint.
+    expect(setup.inputAudioTranscription).toEqual({})
     s.settleSetup()
     await expect(p).resolves.toContain('실시간 통역')
     expect(s.closedWith).toBe(1000)
@@ -542,6 +552,22 @@ describe('checkGeminiLiveKey', () => {
     sockets[0]!.open()
     sockets[0]!.drop(1013, 'quota')
     await expect(p).rejects.toThrow(/Groq·Deepgram|무료 한도/)
+  })
+
+  it('blames the WebSocket/network when the socket never opened (1.3.10)', async () => {
+    const { make } = factoryOf()
+    const p = checkGeminiLiveKey('AIza_live', make, 20)
+    await expect(p).rejects.toThrow(
+      'Gemini Live 서버 연결(WebSocket) 시간이 초과됐습니다. 네트워크/VPN 상태를 확인하세요.',
+    )
+  })
+
+  it('blames setupComplete when the socket opened but the setup was not answered (1.3.10)', async () => {
+    const { sockets, make } = factoryOf()
+    const p = checkGeminiLiveKey('AIza_live', make, 20)
+    sockets[0]!.open()
+    await expect(p).rejects.toThrow('Gemini Live 연결은 열렸지만 설정(setupComplete) 응답이 없습니다.')
+    expect(sockets[0]!.closedWith).toBe(1000)
   })
 })
 

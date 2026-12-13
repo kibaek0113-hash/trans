@@ -9,7 +9,7 @@
 // Live translate model does both in one stream, so the lens starts filling
 // about a second after the first words.
 //
-// What the official docs say (checked 2026-12-13, see README 1.3.9):
+// What the official docs say (checked 2026-12-13, see README 1.3.9/1.3.10):
 // - WebSocket: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=API_KEY
 // - setup: { setup: { model: "models/gemini-4-live-translate",
 //     systemInstruction, inputAudioTranscription: {}, outputAudioTranscription: {},
@@ -30,7 +30,6 @@
 
 import { isNoise, langOf, looksKorean } from './classify'
 import type { GeminiResult } from './gemini'
-import { isAuto } from './languages'
 import type { Mode } from './settings'
 import type { StreamHandlers, TranslationStream } from './stream'
 
@@ -118,7 +117,11 @@ export function liveModelName(model?: string): string {
 
 export interface LiveSetupOptions {
   model?: string
-  /** The language the other person speaks (catalog code or `auto`). */
+  /**
+   * The language the other person speaks (catalog code or `auto`). Kept for
+   * callers, but no longer sent: the docs' setup has no input language field
+   * (see `buildLiveSetup`).
+   */
   targetLang?: string
   /** The language the translation is spoken in; Korean for this app. */
   translateTo?: string
@@ -126,21 +129,19 @@ export interface LiveSetupOptions {
 }
 
 /**
- * The first message of a session. The input language is only a hint for the
- * transcripts: the model detects the spoken language itself, which is why
- * `auto` sends no hint at all.
+ * The first message of a session, exactly as the official live-translate setup
+ * has it: `inputAudioTranscription` is an empty object (the model detects the
+ * spoken language itself, and a `languageCodes` hint inside it is not part of
+ * the spec — 1.3.10 stopped sending one for a chosen language too), while
+ * `translationConfig` stays inside `generationConfig`.
  */
 export function buildLiveSetup(o: LiveSetupOptions = {}): Record<string, unknown> {
-  const target = (o.targetLang ?? 'vi').trim() || 'vi'
-  const input: Record<string, unknown> = isAuto(target)
-    ? {}
-    : { languageCodes: [bcp47Hint(target)] }
   return {
     setup: {
       model: liveModelName(o.model),
       systemInstruction: { parts: [{ text: (o.systemInstruction ?? LIVE_SYSTEM_INSTRUCTION).trim() }] },
       // Empty objects are what turns the transcripts on.
-      inputAudioTranscription: input,
+      inputAudioTranscription: {},
       outputAudioTranscription: {},
       generationConfig: {
         responseModalities: ['AUDIO'],
@@ -152,26 +153,6 @@ export function buildLiveSetup(o: LiveSetupOptions = {}): Record<string, unknown
       },
     },
   }
-}
-
-/** A BCP-47 hint for the input transcript: `vi` → `vi-VN`, `zh` → `zh-CN`. */
-function bcp47Hint(code: string): string {
-  const table: Record<string, string> = {
-    vi: 'vi-VN',
-    en: 'en-US',
-    ja: 'ja-JP',
-    zh: 'zh-CN',
-    th: 'th-TH',
-    ko: 'ko-KR',
-    de: 'de-DE',
-    fr: 'fr-FR',
-    es: 'es-ES',
-    it: 'it-IT',
-    pt: 'pt-PT',
-    ru: 'ru-RU',
-    ar: 'ar-SA',
-  }
-  return table[code] ?? code
 }
 
 // ── Messages ───────────────────────────────────────────────────────────────
@@ -482,6 +463,8 @@ export function checkGeminiLiveKey(
   return new Promise((resolve, reject) => {
     let socket: LiveSocket | null = null
     let settled = false
+    /** The server accepted the WebSocket: whatever stalls now is the setup. */
+    let opened = false
     const finish = (err?: GeminiLiveError, ok?: string) => {
       if (settled) return
       settled = true
@@ -494,8 +477,19 @@ export function checkGeminiLiveKey(
       if (err) reject(err)
       else resolve(ok ?? '키가 정상입니다')
     }
+    // Two stages, two messages: a socket that never opened is a network/VPN
+    // problem (a WebView cannot even reach the host), while a socket that did
+    // open and was sent `setup` but never answered is about the key or model.
     const timer = setTimeout(
-      () => finish(new GeminiLiveError('Gemini Live 확인 시간이 초과됐습니다. 인터넷 연결을 확인하세요.', false)),
+      () =>
+        finish(
+          new GeminiLiveError(
+            opened
+              ? 'Gemini Live 연결은 열렸지만 설정(setupComplete) 응답이 없습니다.'
+              : 'Gemini Live 서버 연결(WebSocket) 시간이 초과됐습니다. 네트워크/VPN 상태를 확인하세요.',
+            false,
+          ),
+        ),
       timeoutMs,
     )
     try {
@@ -505,6 +499,7 @@ export function checkGeminiLiveKey(
       return
     }
     socket.onopen = () => {
+      opened = true
       try {
         socket?.send(JSON.stringify(buildLiveSetup({ targetLang: 'vi' })))
       } catch {
