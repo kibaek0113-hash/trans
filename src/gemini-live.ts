@@ -724,15 +724,31 @@ export function startGeminiLiveStream(
       )
     } catch {
       h.onStatus('error', 'Gemini Live에 설정을 보내지 못했습니다. 잠시 뒤 다시 연결합니다.')
+      failed++
       closeSocket(1011)
+      if (failed < GEMINI_LIVE_MAX_FAILED_CONNECTS) scheduleReconnect()
+      else fatal = true
       return
     }
     clearSetupTimer()
     setupTimer = setTimeout(() => {
       setupTimer = null
       if (ready || closed) return
-      h.onStatus('error', 'Gemini Live 설정 응답이 없습니다. 인터넷과 키를 확인하세요.')
+      // A socket that never answered setup is a failed connection, counted the
+      // same way as one that closed before setup (a wrong key, a blocked host).
+      failed++
+      if (failed >= GEMINI_LIVE_MAX_FAILED_CONNECTS) {
+        fatal = true
+        h.onStatus(
+          'error',
+          'Gemini Live 설정 응답이 없습니다. 키와 인터넷을 확인한 뒤 다시 시작하거나 Groq·Deepgram 엔진을 써 보세요.',
+        )
+        closeSocket(4000)
+        return
+      }
+      h.onStatus('error', 'Gemini Live 설정 응답이 없습니다. 인터넷과 키를 확인하세요 — 잠시 뒤 다시 연결합니다.')
       closeSocket(4000)
+      scheduleReconnect()
     }, GEMINI_LIVE_SETUP_TIMEOUT_MS)
     ;(setupTimer as unknown as { unref?: () => void }).unref?.()
   }
@@ -826,6 +842,35 @@ export function startGeminiLiveStream(
     if (inputText.length > OUTPUT_MAX_CHARS) inputText = inputText.slice(-OUTPUT_MAX_CHARS)
   }
 
+  /**
+   * One piece of what the other person (or the wearer) is saying. The wearer's
+   * Korean is either committed to the phone or dropped here — if it stayed in
+   * the buffer it would become the original of the next translated sentence and
+   * that sentence would be kept off the lens as "my own".
+   */
+  function noteInput(piece: string, final: boolean): void {
+    inputText = mergeTranscript(inputText, piece)
+    capInput()
+    if (final) inputHasFinal = true
+    if (looksKorean(inputText)) {
+      if (opts.hearKorean === true) scheduleMineFlush()
+      else {
+        inputText = ''
+        inputHasFinal = false
+      }
+      return
+    }
+    // The turn's original was only an interim guess: replace it with the
+    // authoritative transcript of the same segment.
+    if (final && turn && !turn.fromFinal) {
+      turn.original = inputText
+      turn.fromFinal = true
+      inputText = ''
+      inputHasFinal = false
+      clearMineTimer()
+    }
+  }
+
   function onData(data: unknown): void {
     const ev = parseLiveMessage(data)
     if (!ev) return
@@ -843,33 +888,17 @@ export function startGeminiLiveStream(
     }
     if (ev.kind === 'goAway') {
       // 60-minute cap (or maintenance): a fresh session continues the work.
+      // Closing our own socket does not fire the close path that reconnects, so
+      // the new session is opened here.
       h.onStatus('error', 'Gemini Live 세션을 새로 엽니다 (60분 한도).')
       closeSocket(1000)
+      scheduleReconnect()
       return
     }
     if (ev.kind !== 'server') return
 
-    if (ev.inputInterim?.text) {
-      inputText = mergeTranscript(inputText, ev.inputInterim.text)
-      capInput()
-      if (looksKorean(inputText)) scheduleMineFlush()
-    }
-    if (ev.inputFinal?.text) {
-      inputText = mergeTranscript(inputText, ev.inputFinal.text)
-      capInput()
-      inputHasFinal = true
-      // The turn's original was only an interim guess: replace it with the
-      // authoritative transcript of the same segment.
-      if (turn && !turn.fromFinal) {
-        turn.original = inputText
-        turn.fromFinal = true
-        inputText = ''
-        inputHasFinal = false
-        clearMineTimer()
-      } else if (looksKorean(inputText)) {
-        scheduleMineFlush()
-      }
-    }
+    if (ev.inputInterim?.text) noteInput(ev.inputInterim.text, false)
+    if (ev.inputFinal?.text) noteInput(ev.inputFinal.text, true)
 
     const firstOutput = !!(ev.output?.text || ev.audio)
     if (firstOutput && !turn) beginTurn()

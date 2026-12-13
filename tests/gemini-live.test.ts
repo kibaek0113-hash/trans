@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   GEMINI_LIVE_MODEL,
+  GEMINI_LIVE_SETUP_TIMEOUT_MS,
   GEMINI_LIVE_WS_URL,
   MINE_FLUSH_MS,
   OUTPUT_IDLE_FLUSH_MS,
@@ -387,6 +388,21 @@ describe('startGeminiLiveStream', () => {
     vi.useRealTimers()
   })
 
+  it('does not let my Korean swallow the next translated sentence', () => {
+    // vnOnly mode: the wearer's Korean is not needed anywhere. It must not stay
+    // in the buffer, where it would label (and suppress) the next sentence.
+    const { stream, socket, h } = start({ hearKorean: false })
+    socket.open()
+    socket.settleSetup()
+    socket.server({ inputTranscription: { text: '이거 얼마예요?', languageCode: 'ko-KR' } })
+    socket.server({ interimInputTranscription: { text: 'Cái này' } })
+    socket.server({ outputTranscription: { text: '이거 얼마예요?' } })
+    socket.server({ turnComplete: true })
+    expect(h.onFinal).toHaveBeenCalledTimes(1)
+    expect(h.onFinal.mock.calls[0][0]).toMatchObject({ language: 'vi', translation: '이거 얼마예요?' })
+    stream.close()
+  })
+
   it('ignores my Korean when the phone does not need it', async () => {
     vi.useFakeTimers()
     const translateMine = vi.fn(async () => 'x')
@@ -423,6 +439,43 @@ describe('startGeminiLiveStream', () => {
     expect(sockets.length).toBe(2)
     expect(sockets[1]!.url).toContain('BidiGenerateContent')
     stream.close()
+  })
+
+  it('opens a fresh session when the server sends GoAway (60-minute cap)', () => {
+    vi.useFakeTimers()
+    const { sockets, make } = factoryOf()
+    const stream = startGeminiLiveStream(
+      { apiKey: 'AIza_live', targetLang: 'vi', socketFactory: make, retryMs: 10 },
+      handlers(),
+    )
+    const first = sockets[0]!
+    first.open()
+    first.settleSetup()
+    first.message({ goAway: { timeLeft: '50s' } })
+    expect(sockets.length).toBe(1)
+    vi.advanceTimersByTime(20)
+    expect(sockets.length).toBe(2)
+    expect(sockets[1]!.readyState).toBe(0)
+    stream.close()
+    vi.useRealTimers()
+  })
+
+  it('gives up when the setup answer never comes', () => {
+    vi.useFakeTimers()
+    const { sockets, make } = factoryOf()
+    const h = handlers()
+    const stream = startGeminiLiveStream(
+      { apiKey: 'AIza_live', targetLang: 'vi', socketFactory: make, retryMs: 10 },
+      h,
+    )
+    for (let i = 0; i < 3; i++) {
+      expect(sockets[i]).toBeTruthy()
+      sockets[i]!.open()
+      vi.advanceTimersByTime(GEMINI_LIVE_SETUP_TIMEOUT_MS + 20)
+    }
+    expect(h.onStatus.mock.calls.some(([, detail]) => (detail ?? '').includes('Groq·Deepgram'))).toBe(true)
+    stream.close()
+    vi.useRealTimers()
   })
 
   it('says the free limit in Korean and points at Groq · Deepgram', () => {
