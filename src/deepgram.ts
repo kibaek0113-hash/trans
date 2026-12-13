@@ -241,19 +241,45 @@ export type TextTranslator = (text: string, kind: 'final' | 'interim') => Promis
  * Deepgram's key only covers recognition. This is the translation half: the
  * Groq key the user already saved (about 250 ms), or — with no Groq key — the
  * keyless public translators, so the engine works with a Deepgram key alone.
+ *
+ * 1.3.14: the Groq call used to be the whole answer. When it failed — a 429 on
+ * the free tier, a model this project cannot use, a key the account lost, a
+ * dropped connection — its error went straight up to commitFinal(), which has
+ * nothing but the original line to show, so the phone piled up `…` on every
+ * sentence and not one Korean line ever appeared. Now any Groq failure falls
+ * through to the keyless translators, and the error only stands (for a finished
+ * sentence) when those are empty too: a slightly plainer line beats no line.
  */
 export function makeTextTranslator(s: Settings, fetchFn: typeof fetch = fetch): TextTranslator {
   const key = s.groqKey.trim()
   const target = s.targetLang
-  return (text, kind) => {
+  /** The keyless route, never throwing: '' when it has nothing to say. */
+  const free = (text: string, lang: string) =>
+    translateFree(text, lang, fetchFn, target).catch(() => '')
+  return async (text, kind) => {
     const lang = langOf(text, target)
-    if (key) {
-      // An interim line is replaced by the sentence's final translation, so it
-      // keeps the fast model while the final sentence gets the best one.
-      const model = kind === 'interim' ? GROQ_FAST_CHAT_MODEL : s.groqChatModel
-      return translateText(text, lang, key, model, kind === 'interim', fetchFn, false, target)
+    if (!key) return free(text, lang)
+    // An interim line is replaced by the sentence's final translation, so it
+    // keeps the fast model while the final sentence gets the best one.
+    const model = kind === 'interim' ? GROQ_FAST_CHAT_MODEL : s.groqChatModel
+    let groq = ''
+    try {
+      groq = await translateText(text, lang, key, model, kind === 'interim', fetchFn, false, target)
+    } catch (e) {
+      // 429, a model the key cannot use, a 401, a dead connection: the free
+      // translators answer instead of the sentence failing.
+      const out = await free(text, lang)
+      if (out) return out
+      // A snapshot is dropped by the stream anyway, so its failure stays quiet.
+      if (kind === 'interim') return ''
+      throw e
     }
-    return translateFree(text, lang, fetchFn, target)
+    if (groq) return groq
+    // Groq answered with nothing. A finished sentence's translateText already
+    // ends its own chain with these free translators, so this second ask is a
+    // last chance for a route that just came back; a snapshot is dropped.
+    if (kind === 'interim') return ''
+    return free(text, lang)
   }
 }
 

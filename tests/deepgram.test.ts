@@ -398,6 +398,31 @@ describe('live stream', () => {
     stream.close()
   })
 
+  it('keeps the translation on a sentence when the Groq key hits its limit (1.3.14)', async () => {
+    const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED' }
+    const fetchFn = vi.fn(async (url: string) => {
+      if (String(url).includes('api.groq.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), { status: 429 })
+      }
+      return new Response(JSON.stringify([[['얼마예요?', 'Bao nhiêu tiền?', null, null]]]), { status: 200 })
+    })
+    const { stream, sockets, out } = live({
+      translate: makeTextTranslator(s, fetchFn as unknown as typeof fetch),
+    })
+    sockets[0].open()
+    sockets[0].message(results('Bao nhiêu tiền?', { is_final: true, speech_final: true }))
+    await flush()
+    await flush()
+    expect(out.finals).toHaveLength(1)
+    expect(out.finals[0].r).toMatchObject({
+      language: 'vi',
+      original: 'Bao nhiêu tiền?',
+      translation: '얼마예요?',
+    })
+    expect(out.statuses.some((x) => x.s === 'error')).toBe(false)
+    stream.close()
+  })
+
   it('filters noise that Deepgram heard as Vietnamese', async () => {
     const { stream, sockets, translate } = live()
     sockets[0].open()
@@ -650,5 +675,82 @@ describe('translation of a transcript line', () => {
     })
     const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
     await expect(translate('Cảm ơn', 'final')).resolves.toBe('감사합니다')
+  })
+
+  // 1.3.14: a Groq fault (429, model, key, network) used to reach the lens as an
+  // empty line, so every sentence showed only `…` on the phone.
+  describe('Groq fails with a key saved (1.3.14)', () => {
+    const googleSays = (korean: string) =>
+      new Response(JSON.stringify([[[korean, 'x', null, null]]]), { status: 200 })
+
+    it('translates through Google when Groq answers 429', async () => {
+      const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED' }
+      const fetchFn = vi.fn(async (url: string) => {
+        if (String(url).includes('api.groq.com')) {
+          return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), { status: 429 })
+        }
+        return googleSays('감사합니다')
+      })
+      const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+      await expect(translate('Cảm ơn', 'final')).resolves.toBe('감사합니다')
+      expect(String(fetchFn.mock.calls[0][0])).toContain('api.groq.com')
+      expect(String(fetchFn.mock.calls[1][0])).toContain('translate.googleapis.com')
+    })
+
+    it('translates through Google when the Groq call cannot reach the network', async () => {
+      const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED' }
+      const fetchFn = vi.fn(async (url: string) => {
+        if (String(url).includes('api.groq.com')) throw new TypeError('Failed to fetch')
+        return googleSays('안녕하세요')
+      })
+      const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+      await expect(translate('Xin chào', 'final')).resolves.toBe('안녕하세요')
+    })
+
+    it('translates through Google when the Groq model gives nothing back', async () => {
+      const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED' }
+      let googleCalls = 0
+      const fetchFn = vi.fn(async (url: string) => {
+        if (String(url).includes('api.groq.com/chat/completions')) {
+          return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), { status: 200 })
+        }
+        // The model list is down too, so translateText has no other model left.
+        if (String(url).includes('api.groq.com')) return new Response('', { status: 500 })
+        googleCalls++
+        return googleSays('얼마예요?')
+      })
+      const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+      await expect(translate('Bao nhiêu tiền?', 'final')).resolves.toBe('얼마예요?')
+      expect(googleCalls).toBe(1)
+    })
+
+    it('translates my Korean into the selected language through Google too', async () => {
+      const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED', targetLang: 'de' }
+      const fetchFn = vi.fn(async (url: string) => {
+        if (String(url).includes('api.groq.com')) {
+          return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), { status: 429 })
+        }
+        return googleSays('Was kostet das?')
+      })
+      const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+      await expect(translate('이거 얼마예요?', 'final')).resolves.toBe('Was kostet das?')
+      const free = String(fetchFn.mock.calls[1][0])
+      expect(free).toContain('sl=ko')
+      expect(free).toContain('tl=de')
+    })
+
+    it('still reports the reason when the free translators are empty too', async () => {
+      const s: Settings = { ...DEFAULT_SETTINGS, groqKey: 'gsk_SAVED' }
+      const fetchFn = vi.fn(async (url: string) => {
+        if (String(url).includes('api.groq.com')) {
+          return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), { status: 429 })
+        }
+        return new Response('', { status: 429 })
+      })
+      const translate = makeTextTranslator(s, fetchFn as unknown as typeof fetch)
+      await expect(translate('Cảm ơn', 'final')).rejects.toThrow('한도')
+      // A snapshot is dropped instead: its failure must never stop the stream.
+      await expect(translate('Cảm ơn', 'interim')).resolves.toBe('')
+    })
   })
 })
