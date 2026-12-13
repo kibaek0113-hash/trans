@@ -643,6 +643,27 @@ describe('checkGeminiLiveKey', () => {
     await expect(p).rejects.toThrow(/Groq·Deepgram|무료 한도/)
   })
 
+  it('rejects with the server’s own 1007 reason and no key/network advice (1.3.12)', async () => {
+    const { sockets, make } = factoryOf()
+    const p = checkGeminiLiveKey('AIza_live', make, 1000)
+    const s = sockets[0]!
+    s.open()
+    s.drop(1007, 'Unknown name "response_modalities" at \'setup.generation_config\'')
+    await expect(p).rejects.toThrow(
+      'Gemini Live가 설정을 거부했습니다 (1007): Unknown name "response_modalities" at \'setup.generation_config\'',
+    )
+    await expect(p).rejects.not.toThrow('401/403')
+  })
+
+  it('keeps the key/network advice for a close that is not a refused setup (1.3.12)', async () => {
+    const { sockets, make } = factoryOf()
+    const p = checkGeminiLiveKey('AIza_live', make, 1000)
+    const s = sockets[0]!
+    s.open()
+    s.drop(1008, 'Session closed due to client inactivity.')
+    await expect(p).rejects.toThrow('401/403')
+  })
+
   it('blames the WebSocket/network when the socket never opened (1.3.10)', async () => {
     const { make } = factoryOf()
     const p = checkGeminiLiveKey('AIza_live', make, 20)
@@ -729,6 +750,25 @@ describe('friendlyCloseReason (observed at the real endpoint)', () => {
     expect(friendlyCloseReason(1007, 'API key not valid. Please pass a valid API key.')).toContain(
       '키가 올바르지 않습니다',
     )
+  })
+
+  it('shows Google’s own reason for a refused setup (1.3.12)', () => {
+    // 1007 covers 400 INVALID_ARGUMENT / FAILED_PRECONDITION: the reason names
+    // the field or model that was refused, and that is the diagnosis.
+    expect(friendlyCloseReason(1007, 'Unknown name "translation_config" at \'setup\'')).toBe(
+      'Gemini Live가 설정을 거부했습니다 (1007): Unknown name "translation_config" at \'setup\'',
+    )
+    expect(friendlyCloseReason(1007, 'models/gemini-2.5-flash-live is not found')).toBe(
+      'Gemini Live가 설정을 거부했습니다 (1007): models/gemini-2.5-flash-live is not found',
+    )
+  })
+
+  it('keeps one clean line of the reason and still names the model when there is none (1.3.12)', () => {
+    expect(friendlyCloseReason(1007, '  Bad\n setup\tparameter  ')).toBe(
+      'Gemini Live가 설정을 거부했습니다 (1007): Bad setup parameter',
+    )
+    expect(friendlyCloseReason(1007, '')).toContain('gemini-4-live-translate')
+    expect(friendlyCloseReason(1007, undefined)).not.toContain('(1007):')
   })
 
   it('keeps the quota advice ahead of the generic close text', () => {

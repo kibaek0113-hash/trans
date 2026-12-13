@@ -24,6 +24,11 @@
 //   serverContent.inputTranscription.text (what the other person said)
 // - session: 60 minutes, GoAway ~50 s before the end, 120 s of client silence
 //   closes the socket with 1008.
+// - close 1007 = the Live API's mapping of `400 INVALID_ARGUMENT` /
+//   `400 FAILED_PRECONDITION`: the setup itself was refused (an unsupported or
+//   misspelled field, a bad BCP-47 code, a model that cannot take
+//   `translationConfig`). The close reason names the offender, so 1.3.12 shows
+//   it verbatim instead of only saying "설정을 거부했습니다".
 //
 // The app's rule is kept here: only speech in the language the wearer chose
 // (or Korean, which is theirs) may reach the lens. The translate model will
@@ -572,14 +577,12 @@ export function checkGeminiLiveKey(
     socket.onerror = () => {
       /* the close that follows carries the answer */
     }
-    socket.onclose = (ev) =>
-      finish(
-        new GeminiLiveError(
-          friendlyCloseReason(ev?.code, ev?.reason) +
-            ' 키(401/403)·무료 한도·인터넷을 확인하세요.',
-          false,
-        ),
-      )
+    socket.onclose = (ev) => {
+      // A refused setup (1007) is not a 401/403 key or network problem: its own
+      // sentence already names what to check, so the generic advice is left off.
+      const advice = ev?.code === 1007 ? '' : ' 키(401/403)·무료 한도·인터넷을 확인하세요.'
+      finish(new GeminiLiveError(friendlyCloseReason(ev?.code, ev?.reason) + advice, false))
+    }
   })
 }
 
@@ -589,9 +592,17 @@ function isQuota(message: string): boolean {
   return /429|quota|resource.?exhausted|한도|rate.?limit|too many/i.test(message)
 }
 
+/** Google's close reason as it comes off the wire, made safe for one line. */
+function closeReasonText(reason?: string): string {
+  return (reason ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /** Reads Google's close code and reason and says it in Korean. */
 export function friendlyCloseReason(code?: number, reason?: string): string {
-  const why = (reason ?? '').trim()
+  const why = closeReasonText(reason)
   if (/api key not valid|invalid api key|API_KEY_INVALID/i.test(why)) {
     return 'Gemini API 키가 올바르지 않습니다 (API key not valid). 설정에서 키를 확인하세요.'
   }
@@ -599,7 +610,15 @@ export function friendlyCloseReason(code?: number, reason?: string): string {
     return 'Gemini Live 무료 한도에 닿았습니다 (429). 잠시 뒤 다시 시도하거나 Groq·Deepgram 엔진으로 바꿔 보세요.'
   }
   if (code === 1007) {
-    return 'Gemini Live가 설정을 거부했습니다 (1007). Gemini 4 Live를 쓸 수 있는 키인지 확인하세요.'
+    // 1007 is the Live API's mapping of `400 INVALID_ARGUMENT` /
+    // `400 FAILED_PRECONDITION` (docs: WebSocket close codes): a malformed or
+    // unsupported setup field, an invalid BCP-47 code, a model that cannot take
+    // `translationConfig`, text input on an audio-only model. Google puts the
+    // offending name in the close reason (`Unknown name "translation_config"`,
+    // `models/… is not found`), so the reason is the diagnosis and is shown as
+    // it came instead of being replaced by a guess. (1.3.12)
+    if (why) return `Gemini Live가 설정을 거부했습니다 (1007): ${why}`
+    return 'Gemini Live가 설정을 거부했습니다 (1007). 모델 칸(gemini-4-live-translate)과 Gemini 4 Live를 쓸 수 있는 키인지 확인하세요.'
   }
   if (code === 1008) {
     return /inactiv/i.test(why)
