@@ -368,6 +368,14 @@ describe('startGeminiLiveStream', () => {
     stream.close()
   })
 
+  it('leaves the reading to the phone when this host has no Web Audio', () => {
+    // Node (like a WebView without Web Audio) has no AudioContext: the engine
+    // must not claim the voice, so the phone reads the Korean line as before.
+    const { stream } = start({ playAudio: true })
+    expect(stream.handlesOwnVoice).toBe(false)
+    stream.close()
+  })
+
   it('commits my Korean with its translation once I stop talking', async () => {
     vi.useFakeTimers()
     const translateMine = vi.fn(async () => 'Hôm nay trời đẹp')
@@ -561,9 +569,13 @@ describe('createAudioSink', () => {
     expect(stopped.length).toBe(2)
   })
 
-  it('says nothing when the host has no Web Audio', () => {
-    const sink = createAudioSink(() => null)!
-    expect(() => sink.enqueue(new Int16Array(10))).not.toThrow()
+  it('reports no voice when the host has no Web Audio, so the phone can read', () => {
+    expect(createAudioSink(() => null)).toBeNull()
+    expect(
+      createAudioSink(() => {
+        throw new Error('blocked')
+      }),
+    ).toBeNull()
   })
 })
 

@@ -426,6 +426,11 @@ export function createAudioSink(
     return ctx
   }
 
+  // Built now, not on the first chunk: a host without Web Audio must be known
+  // before the stream starts, so the phone's own voice can read the line
+  // instead of the translation being swallowed in silence.
+  if (!ensure()) return null
+
   return {
     enqueue(pcm: Int16Array) {
       if (!pcm.length) return
