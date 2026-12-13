@@ -258,14 +258,35 @@ describe('phone screen', () => {
     select.dispatchEvent(new Event('change'))
     expect(groqFields.hidden).toBe(true)
     expect(geminiFields.hidden).toBe(false)
+    expect(document.querySelector<HTMLElement>('#gemini-live-fields')!.hidden).toBe(true)
+
+    // 1.3.9: Gemini 4 Live shares the Gemini key, and adds its own note.
+    select.value = 'gemini-live'
+    select.dispatchEvent(new Event('change'))
+    expect(geminiFields.hidden).toBe(false)
+    expect(document.querySelector<HTMLElement>('#gemini-live-fields')!.hidden).toBe(false)
   })
 
   it('offers the live Deepgram engine first, marked as the quick one', () => {
     mount()
     const options = [...document.querySelectorAll<HTMLOptionElement>('#set-engine option')]
-    expect(options.map((o) => o.value)).toEqual(['deepgram', 'groq', 'gemini'])
+    expect(options.map((o) => o.value)).toEqual(['deepgram', 'gemini-live', 'groq', 'gemini'])
     expect(options[0].textContent).toBe('Deepgram 실시간 (0.5초·추천)')
-    expect(options[1].textContent).toBe('Groq (무료)')
+    expect(options[1].textContent).toBe('Gemini 4 Live (실시간 통역)')
+    expect(options[2].textContent).toBe('Groq (무료)')
+  })
+
+  it('saves the Gemini 4 Live engine and its model', () => {
+    const { handlers } = mount({ engine: 'gemini-live' })
+    expect(document.querySelector<HTMLSelectElement>('#set-engine')!.value).toBe('gemini-live')
+    expect(document.querySelector<HTMLInputElement>('#set-gemini-live-model')!.value).toBe(
+      DEFAULT_SETTINGS.geminiLiveModel,
+    )
+    document.querySelector<HTMLInputElement>('#set-gemini-live-model')!.value = 'gemini-4-live-translate-001'
+    document.querySelector<HTMLFormElement>('#settings-form')!.dispatchEvent(new Event('submit'))
+    const saved = handlers.onSave.mock.calls[0][0] as Settings
+    expect(saved.engine).toBe('gemini-live')
+    expect(saved.geminiLiveModel).toBe('gemini-4-live-translate-001')
   })
 
   it('saves the Deepgram key and model with the engine', () => {
@@ -292,6 +313,16 @@ describe('phone screen', () => {
     document.querySelector<HTMLInputElement>('#set-model')!.value = 'gemini-2.5-flash'
     document.querySelector<HTMLButtonElement>('#check-btn')!.click()
     expect(handlers.onCheckKey).toHaveBeenCalledWith('AIza_1', 'gemini', 'gemini-2.5-flash')
+
+    // 1.3.9: with Gemini 4 Live selected the same button checks the Live session.
+    document.querySelector<HTMLSelectElement>('#set-engine')!.value = 'gemini-live'
+    document.querySelector<HTMLInputElement>('#set-gemini-live-model')!.value = 'gemini-4-live-translate'
+    document.querySelector<HTMLButtonElement>('#check-btn')!.click()
+    expect(handlers.onCheckKey).toHaveBeenLastCalledWith(
+      'AIza_1',
+      'gemini-live',
+      'gemini-4-live-translate',
+    )
 
     document.querySelector<HTMLInputElement>('#set-deepgram-key')!.value = 'dg_1'
     document.querySelector<HTMLInputElement>('#set-deepgram-model')!.value = 'nova-3'

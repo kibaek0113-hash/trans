@@ -228,6 +228,7 @@
           번역 엔진
           <select id="set-engine">
             <option value="deepgram">Deepgram 실시간 (0.5초·추천)</option>
+            <option value="gemini-live">Gemini 4 Live (실시간 통역)</option>
             <option value="groq">Groq (무료)</option>
             <option value="gemini">Gemini (무료)</option>
           </select>
@@ -330,6 +331,24 @@
             Gemini 모델
             <input id="set-model" type="text" autocomplete="off" spellcheck="false" />
           </label>
+        </div>
+
+        <div id="gemini-live-fields">
+          <p class="note">
+            <b>Gemini 4 Live</b>는 위 Gemini 키로 <code>gemini-4-live-translate</code> 실시간 통역 세션을 엽니다. 상대가
+            말을 마치기 전에 번역이 시작되고, 안경 자막은 모델이 함께 보내는 <b>한국어 전사</b>로 채워집니다(약 1초).
+            이 엔진은 <b>통역 음성도 직접</b> 만들어 내므로, 아래 “음성 읽기”의 <b>상대 말 → 한국어로 읽어주기</b>가 켜져
+            있으면 그 목소리가 이어폰으로 바로 나오고 휴대폰은 같은 줄을 다시 읽지 않습니다. 무료 등급도 있지만 분당
+            사용량 한도가 있어, 한도에 닿으면 Groq·Deepgram으로 바꾸라는 안내가 뜽니다.
+          </p>
+          <details class="sub">
+            <summary>모델 (보통 그대로)</summary>
+            <label>
+              실시간 통역 모델
+              <input id="set-gemini-live-model" type="text" autocomplete="off" spellcheck="false" />
+              <small>기본 <code>gemini-4-live-translate</code>. 구글이 모델 이름을 바꾸면 여기만 고치면 됩니다.</small>
+            </label>
+          </details>
         </div>
 
         <label>

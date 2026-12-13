@@ -30,6 +30,13 @@ export interface TranslationStream {
   setPaused(p: boolean): void
   setLivePreview(on: boolean): void
   close(): void
+  /**
+   * 1.3.9: the engine speaks the translation itself (Gemini 4 Live returns the
+   * translated Korean as audio), so the phone must not read the same line again.
+   */
+  handlesOwnVoice?: boolean
+  /** Cuts the engine's own voice at once (⏹ 정지, a double tap). */
+  stopAudio?: () => void
 }
 
 export interface LiveStreamOptions {

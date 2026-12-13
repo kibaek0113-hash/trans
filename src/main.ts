@@ -1,11 +1,13 @@
 import { getTextWidth } from '@evenrealities/pretext'
 import './styles.css'
 import { makeTextTranslator, startDeepgramStream } from './deepgram'
+import { startGeminiLiveStream } from './gemini-live'
 import {
   checkEngineKey,
   engineLabel,
   errorInfo,
   hasEngineKey,
+  makeMineTranslator,
   missingKeyLens,
   missingKeyMessage,
   translateAudio,
@@ -405,6 +407,9 @@ function stopVoice(keepWebhook = false, force = false): void {
   webhookSpeaking = false
   clearWebhookTimer()
   setVoiceReading(false)
+  // 1.3.9: the Gemini 4 Live engine's translated voice lives in this app, so a
+  // real 정지 (double tap, ⏹ 정지) has to cut it here as well.
+  if (force) stream?.stopAudio?.()
   const hook = voiceHook()
   // `force` is a real 정지: MacroDroid never reports that it finished, so the
   // signal goes out even if this side's estimate already ran out. Otherwise it
@@ -425,10 +430,12 @@ function onResult(r: GeminiResult, key: string) {
   }
 
   // Only finished lines are read aloud (interim previews never are). Each side
-  // is read in the language of the person who needs to hear it.
+  // is read in the language of the person who needs to hear it. 1.3.9: the
+  // Gemini 4 Live engine already speaks its Korean translation, so the phone
+  // stays quiet for the other person's lines instead of reading them twice.
   if (paused || !u.translation) return
   if (u.lang !== 'ko' && u.lang !== 'other' && settings.ttsKo) {
-    sayLine(u.translation, 'ko', settings.ttsRate)
+    if (!stream?.handlesOwnVoice) sayLine(u.translation, 'ko', settings.ttsRate)
   } else if (u.lang === 'ko' && settings.ttsTarget) {
     sayLine(u.translation, spokenTarget(), settings.ttsRate)
   }
@@ -558,20 +565,35 @@ async function start() {
           },
           handlers,
         )
-      : startLiveStream(
-          {
-            hasKey: true,
-            sensitivity: settings.sensitivity,
-            scene: settings.listenScene,
-            livePreview: settings.livePreview,
-            translate: (pcm, kind) =>
-              translateAudio(pcm, settings, {
-                partial: kind === 'interim',
-                allowKorean: hearKorean,
-              }),
-          },
-          handlers,
-        )
+      : settings.engine === 'gemini-live'
+        ? startGeminiLiveStream(
+            {
+              apiKey: settings.geminiKey,
+              model: settings.geminiLiveModel,
+              targetLang: settings.targetLang,
+              hearKorean,
+              // The 음성 읽기 switch is the earphone: the model's own Korean voice
+              // plays instead of the phone reading the line again.
+              playAudio: settings.ttsKo,
+              livePreview: settings.livePreview,
+              translateMine: makeMineTranslator(settings),
+            },
+            handlers,
+          )
+        : startLiveStream(
+            {
+              hasKey: true,
+              sensitivity: settings.sensitivity,
+              scene: settings.listenScene,
+              livePreview: settings.livePreview,
+              translate: (pcm, kind) =>
+                translateAudio(pcm, settings, {
+                  partial: kind === 'interim',
+                  allowKorean: hearKorean,
+                }),
+            },
+            handlers,
+          )
   setPauseButton('running')
   if (!micOn) await startMic()
   if (!paused && !micOn) setPauseButton('paused')
@@ -1069,7 +1091,10 @@ mountUi(settings, glasses.isReal, {
   onTts: (next) => {
     // Turning on "내 말 → 상대 언어" asks the engine to hear Korean, which is a
     // connection setting: only that switch reconnects. The rate just persists.
-    const relearn = next.ttsTarget !== settings.ttsTarget
+    // 1.3.9: Gemini 4 Live plays its own Korean voice, so the 음성 읽기 switch is
+    // built into the session too and toggling it reopens the stream.
+    const liveVoice = settings.engine === 'gemini-live' && next.ttsKo !== settings.ttsKo
+    const relearn = next.ttsTarget !== settings.ttsTarget || liveVoice
     settings = next
     persist(settings)
     // The voice card's ⏹ 정지 and the webhook note follow the saved settings at
@@ -1167,8 +1192,9 @@ mountUi(settings, glasses.isReal, {
       deepgramKey: engine === 'deepgram' ? key : settings.deepgramKey,
       deepgramModel: engine === 'deepgram' && model ? model : settings.deepgramModel,
       groqKey: engine === 'groq' ? key : settings.groqKey,
-      geminiKey: engine === 'gemini' ? key : settings.geminiKey,
+      geminiKey: engine === 'gemini' || engine === 'gemini-live' ? key : settings.geminiKey,
       geminiModel: engine === 'gemini' && model ? model : settings.geminiModel,
+      geminiLiveModel: engine === 'gemini-live' && model ? model : settings.geminiLiveModel,
     }
     checkEngineKey(probe)
       .then((msg) => {

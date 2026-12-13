@@ -12,7 +12,8 @@ import {
   translateUtterance as geminiTranslate,
   type GeminiResult,
 } from './gemini'
-import { checkApiKey as groqCheckKey, translateUtterance as groqTranslate } from './groq'
+import { checkGeminiLiveKey } from './gemini-live'
+import { checkApiKey as groqCheckKey, translateUtterance as groqTranslate, translateFree, translateText } from './groq'
 import type { Settings } from './settings'
 
 export interface TranslateOptions {
@@ -24,7 +25,7 @@ export interface TranslateOptions {
 
 export function engineKey(s: Settings): string {
   if (s.engine === 'deepgram') return s.deepgramKey
-  return s.engine === 'gemini' ? s.geminiKey : s.groqKey
+  return s.engine === 'gemini' || s.engine === 'gemini-live' ? s.geminiKey : s.groqKey
 }
 
 export function hasEngineKey(s: Settings): boolean {
@@ -33,11 +34,13 @@ export function hasEngineKey(s: Settings): boolean {
 
 export function engineLabel(s: Settings): string {
   if (s.engine === 'deepgram') return 'Deepgram'
+  if (s.engine === 'gemini-live') return 'Gemini 4 Live'
   return s.engine === 'gemini' ? 'Gemini' : 'Groq'
 }
 
 export function missingKeyMessage(s: Settings): string {
   if (s.engine === 'deepgram') return 'Deepgram API 키를 입력하세요 (아래 설정 · console.deepgram.com).'
+  if (s.engine === 'gemini-live') return 'Gemini API 키를 입력하세요 (아래 설정 · Gemini 4 Live도 같은 키).'
   return s.engine === 'gemini'
     ? 'Gemini API 키를 입력하세요 (아래 설정).'
     : 'Groq API 키를 입력하세요 (아래 설정 · 무료).'
@@ -46,12 +49,13 @@ export function missingKeyMessage(s: Settings): string {
 /** What the lens says when the selected engine has no key yet. */
 export function missingKeyLens(s: Settings): string {
   if (s.engine === 'deepgram') return '휴대폰에서 Deepgram 키를 입력하세요'
+  if (s.engine === 'gemini-live') return '휴대폰에서 Gemini 키를 입력하세요'
   return s.engine === 'gemini' ? '휴대폰에서 Gemini 키를 입력하세요' : '휴대폰에서 Groq 키를 입력하세요'
 }
 
 /** True when the engine works on audio one finished sentence at a time. */
 export function isUtteranceEngine(s: Settings): boolean {
-  return s.engine !== 'deepgram'
+  return s.engine !== 'deepgram' && s.engine !== 'gemini-live'
 }
 
 export async function translateAudio(
@@ -63,6 +67,10 @@ export async function translateAudio(
   if (s.engine === 'deepgram') {
     // Audio never comes here: the Deepgram engine is a live WebSocket stream.
     throw new Error('Deepgram 실시간 엔진은 스트리밍으로 번역합니다.')
+  }
+  if (s.engine === 'gemini-live') {
+    // Audio never comes here either: Gemini 4 Live is one long stream.
+    throw new Error('Gemini 4 Live 엔진은 스트리밍으로 번역합니다.')
   }
   if (s.engine === 'gemini') {
     // Gemini reads and translates in one request; partial audio is just a
@@ -86,8 +94,27 @@ export async function translateAudio(
 export async function checkEngineKey(s: Settings, fetchFn: typeof fetch = fetch): Promise<string> {
   if (!engineKey(s).trim()) throw new Error('API 키를 입력하세요.')
   if (s.engine === 'deepgram') return checkDeepgramKey(s.deepgramKey, fetchFn)
+  if (s.engine === 'gemini-live') return checkGeminiLiveKey(s.geminiKey)
   if (s.engine === 'gemini') return geminiCheckKey(s.geminiKey, s.geminiModel, fetchFn)
   return groqCheckKey(s.groqKey, fetchFn)
+}
+
+/**
+ * 1.3.9: my Korean → the other person's language as text. The Gemini 4 Live
+ * engine is told to speak Korean only, so the wearer's own line is translated
+ * with the Groq key already saved (about 250 ms) or the keyless public
+ * translators — the same pair the Deepgram engine uses for its direction.
+ */
+export function makeMineTranslator(
+  s: Settings,
+  fetchFn: typeof fetch = fetch,
+): (text: string) => Promise<string> {
+  const key = s.groqKey.trim()
+  const target = s.targetLang
+  return (text) =>
+    key
+      ? translateText(text, 'ko', key, s.groqChatModel, false, fetchFn, false, target)
+      : translateFree(text, 'ko', fetchFn, target)
 }
 
 /** Reads the fatal flag both engine errors carry; anything else is temporary. */

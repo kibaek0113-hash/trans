@@ -1,4 +1,5 @@
 import { GEMINI_DEFAULT_MODEL } from './gemini'
+import { GEMINI_LIVE_MODEL } from './gemini-live'
 import { DEEPGRAM_MODEL } from './deepgram'
 import { GROQ_CHAT_MODEL, GROQ_STT_MODEL } from './groq'
 import { DEFAULT_TARGET_LANG, isLanguageCode } from './languages'
@@ -11,9 +12,11 @@ export type MicSource = 'glasses' | 'phone' | 'browser'
 /**
  * Which service does speech recognition + translation.
  * - deepgram: live WebSocket recognition (about 0.5 s behind the speaker).
+ * - gemini-live: 1.3.9 — Gemini 4 Live 통역 translates while the other person
+ *   still speaks and returns Korean speech + subtitles in one stream.
  * - groq / gemini: one finished sentence at a time, uploaded as audio.
  */
-export type Engine = 'deepgram' | 'groq' | 'gemini'
+export type Engine = 'deepgram' | 'gemini-live' | 'groq' | 'gemini'
 
 /** What the lens is allowed to show. */
 export type Mode = 'vnOnly' | 'both'
@@ -36,6 +39,11 @@ export interface Settings {
   /** Google AI Studio key (Gemini). Stored on this device only. */
   geminiKey: string
   geminiModel: string
+  /**
+   * 1.3.9 model id for the Gemini 4 Live translation engine. Normally the
+   * default; kept as a setting so a renamed model needs no new version.
+   */
+  geminiLiveModel: string
   micSource: MicSource
   /** How easily quiet speech starts an utterance. */
   sensitivity: Sensitivity
@@ -112,6 +120,7 @@ export const DEFAULT_SETTINGS: Settings = {
   groqChatModel: GROQ_CHAT_MODEL,
   geminiKey: '',
   geminiModel: GEMINI_DEFAULT_MODEL,
+  geminiLiveModel: GEMINI_LIVE_MODEL,
   // The glasses mic struggles in a noisy street; the phone mic is the safe default.
   micSource: 'phone',
   sensitivity: 'high',
@@ -157,7 +166,9 @@ export function parseSettings(raw: string | null | undefined): Settings {
     // A code this build does not know (or a hand-edited value) falls back to the
     // language the app shipped with rather than breaking recognition.
     if (!isLanguageCode(s.targetLang)) s.targetLang = DEFAULT_TARGET_LANG
-    if (s.engine !== 'groq' && s.engine !== 'gemini' && s.engine !== 'deepgram') s.engine = 'groq'
+    if (s.engine !== 'groq' && s.engine !== 'gemini' && s.engine !== 'deepgram' && s.engine !== 'gemini-live') {
+      s.engine = 'groq'
+    }
     if (!['glasses', 'phone', 'browser'].includes(s.micSource)) s.micSource = 'phone'
     if (!['high', 'normal', 'low'].includes(s.sensitivity)) s.sensitivity = 'high'
     if (s.listenScene !== 'broadcast' && s.listenScene !== 'conversation') s.listenScene = 'conversation'
@@ -174,6 +185,7 @@ export function parseSettings(raw: string | null | undefined): Settings {
     // the same way, so an existing install picks up the better translation.
     if (LEGACY_GROQ_CHAT_MODELS.includes(s.groqChatModel)) s.groqChatModel = GROQ_CHAT_MODEL
     if (typeof s.geminiModel !== 'string' || !s.geminiModel.trim()) s.geminiModel = GEMINI_DEFAULT_MODEL
+    if (typeof s.geminiLiveModel !== 'string' || !s.geminiLiveModel.trim()) s.geminiLiveModel = GEMINI_LIVE_MODEL
     // A Groq engine with an empty Groq key but a saved Gemini key would look
     // broken; fall back to the key the user actually has.
     if (s.engine === 'groq' && !s.groqKey.trim() && s.geminiKey.trim()) s.engine = 'gemini'

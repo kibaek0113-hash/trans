@@ -230,7 +230,14 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
   })
 
   $('#check-btn').addEventListener('click', () => {
-    handlers.onCheckKey($<HTMLInputElement>('#set-key').value.trim(), 'gemini', modelValue())
+    // 1.3.9: with the live engine selected, the same key is checked against the
+    // Live endpoint, because a REST key check proves nothing about it.
+    const engine: Engine = $<HTMLSelectElement>('#set-engine').value === 'gemini-live' ? 'gemini-live' : 'gemini'
+    handlers.onCheckKey(
+      $<HTMLInputElement>('#set-key').value.trim(),
+      engine,
+      engine === 'gemini-live' ? geminiLiveModelValue() : modelValue(),
+    )
   })
 
   $('#settings-form').addEventListener('submit', (e) => {
@@ -245,6 +252,7 @@ export function mountUi(settings: Settings, isReal: boolean, h: UiHandlers): voi
       groqChatModel: $<HTMLInputElement>('#set-groq-chat').value.trim() || current.groqChatModel,
       geminiKey: $<HTMLInputElement>('#set-key').value.trim(),
       geminiModel: modelValue(),
+      geminiLiveModel: geminiLiveModelValue(),
       micSource: micSel.value as MicSource,
       sensitivity: $<HTMLSelectElement>('#set-sensitivity').value as Settings['sensitivity'],
       livePreview: $<HTMLInputElement>('#set-live').checked,
@@ -408,10 +416,17 @@ function deepgramModelValue(): string {
   return $<HTMLInputElement>('#set-deepgram-model').value.trim() || current.deepgramModel
 }
 
+function geminiLiveModelValue(): string {
+  return $<HTMLInputElement>('#set-gemini-live-model').value.trim() || current.geminiLiveModel
+}
+
 function showEngineFields(engine: Engine): void {
   $('#deepgram-fields').hidden = engine !== 'deepgram'
   $('#groq-fields').hidden = engine !== 'groq'
-  $('#gemini-fields').hidden = engine !== 'gemini'
+  // 1.3.9: Gemini 4 Live uses the saved Gemini key, so its key field stays open
+  // for both Gemini engines; only the live engine has the extra note.
+  $('#gemini-fields').hidden = engine !== 'gemini' && engine !== 'gemini-live'
+  $('#gemini-live-fields').hidden = engine !== 'gemini-live'
 }
 
 function chooseMode(mode: Mode) {
@@ -704,6 +719,7 @@ function fillSettings(s: Settings, isReal: boolean) {
   $<HTMLInputElement>('#set-groq-chat').value = s.groqChatModel
   $<HTMLInputElement>('#set-key').value = s.geminiKey
   $<HTMLInputElement>('#set-model').value = s.geminiModel
+  $<HTMLInputElement>('#set-gemini-live-model').value = s.geminiLiveModel
   $<HTMLSelectElement>('#set-mic').value = isReal ? (s.micSource === 'phone' ? 'phone' : 'glasses') : 'browser'
   $<HTMLSelectElement>('#set-sensitivity').value = s.sensitivity
   $<HTMLSelectElement>('#set-target').value = s.targetLang
@@ -891,7 +907,12 @@ export function showPhotoResult(source: string, korean: string): void {
 
 /** Result of a "check key" button. */
 export function showKeyCheck(text: string, kind: 'ok' | 'error' | 'busy', engine: Engine = 'groq'): void {
-  const sel = engine === 'gemini' ? '#check-note' : engine === 'deepgram' ? '#deepgram-check-note' : '#groq-check-note'
+  const sel =
+    engine === 'gemini' || engine === 'gemini-live'
+      ? '#check-note'
+      : engine === 'deepgram'
+        ? '#deepgram-check-note'
+        : '#groq-check-note'
   const el = $(sel)
   el.textContent = text
   el.dataset.kind = kind
