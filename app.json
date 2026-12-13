@@ -2,7 +2,7 @@
   "package_id": "com.gyeongmindamu.vnonlytrans",
   "edition": "202601",
   "name": "VN Only Trans",
-  "version": "1.3.10",
+  "version": "1.3.11",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [

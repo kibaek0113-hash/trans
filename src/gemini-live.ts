@@ -10,6 +10,9 @@
 // about a second after the first words.
 //
 // What the official docs say (checked 2026-12-13, see README 1.3.9/1.3.10):
+// - every server frame arrives as a **binary** UTF-8 frame: binaryType must be
+//   'arraybuffer' (1.3.11 — a Blob was being dropped, so setupComplete was
+//   never seen and the key check timed out on a working key).
 // - WebSocket: wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=API_KEY
 // - setup: { setup: { model: "models/gemini-4-live-translate",
 //     systemInstruction, inputAudioTranscription: {}, outputAudioTranscription: {},
@@ -90,8 +93,23 @@ export type LiveSocketFactory = (url: string) => LiveSocket
 
 export const LIVE_OPEN = 1
 
-/** The real browser/WebView socket. */
-export const browserLiveSocket: LiveSocketFactory = (url) => new WebSocket(url) as unknown as LiveSocket
+/**
+ * The real browser/WebView socket.
+ *
+ * Google's Live API answers in UTF-8 **binary** frames. Without
+ * `binaryType = 'arraybuffer'` a browser hands every frame to `onmessage` as a
+ * `Blob`, which `textOf` cannot read — that is how `{"setupComplete": {}}`
+ * vanished and the key check timed out on a working key (1.3.11).
+ */
+export const browserLiveSocket: LiveSocketFactory = (url) => {
+  const ws = new WebSocket(url)
+  try {
+    ws.binaryType = 'arraybuffer'
+  } catch {
+    /* a host without the property still sends text frames */
+  }
+  return ws as unknown as LiveSocket
+}
 
 export class GeminiLiveError extends Error {
   constructor(
@@ -178,6 +196,33 @@ export interface LiveServerEvent {
   timeLeftMs?: number
   message?: string
   code?: number
+}
+
+/** Whether a frame arrived as a Blob (reading one is async). */
+function isBlobData(data: unknown): boolean {
+  return typeof Blob !== 'undefined' && data instanceof Blob
+}
+
+/**
+ * Turns whatever `onmessage` handed over into something `parseLiveMessage` can
+ * read. `binaryType = 'arraybuffer'` normally makes that an ArrayBuffer, but a
+ * host that ignores the setting (or an intermediary that rewraps the frame)
+ * still produces a Blob, and reading a Blob is async — so every message path
+ * reads this (see `isBlobData`) before parsing. (1.3.11)
+ */
+export async function liveFrameData(data: unknown): Promise<unknown> {
+  if (typeof Blob !== 'undefined' && data instanceof Blob) {
+    try {
+      return await data.arrayBuffer()
+    } catch {
+      try {
+        return await data.text()
+      } catch {
+        return null
+      }
+    }
+  }
+  return data
 }
 
 function textOf(data: unknown): string | null {
@@ -498,6 +543,13 @@ export function checkGeminiLiveKey(
       finish(new GeminiLiveError('이 기기에서 실시간 연결(WebSocket)을 열 수 없습니다.'))
       return
     }
+    // The Live API's frames are binary: ask for ArrayBuffer, not the Blob a
+    // browser gives by default, or setupComplete is unreadable. (1.3.11)
+    try {
+      socket.binaryType = 'arraybuffer'
+    } catch {
+      /* the Blob safety net in onmessage still reads the frame */
+    }
     socket.onopen = () => {
       opened = true
       try {
@@ -507,10 +559,15 @@ export function checkGeminiLiveKey(
       }
     }
     socket.onmessage = (ev) => {
-      const msg = parseLiveMessage(ev?.data)
-      if (!msg) return
-      if (msg.kind === 'setup') finish(undefined, '키가 정상입니다 · 실시간 통역 연결 확인')
-      else if (msg.kind === 'error') finish(new GeminiLiveError(friendlyLiveError(msg.message ?? '', msg.code)))
+      const handle = (msg: LiveServerEvent | null) => {
+        if (!msg || settled) return
+        if (msg.kind === 'setup') finish(undefined, '키가 정상입니다 · 실시간 통역 연결 확인')
+        else if (msg.kind === 'error') finish(new GeminiLiveError(friendlyLiveError(msg.message ?? '', msg.code)))
+      }
+      const data = ev?.data
+      // A Blob frame is read asynchronously; `finish` ignores anything after settling.
+      if (isBlobData(data)) void (async () => handle(parseLiveMessage(await liveFrameData(data))))()
+      else handle(parseLiveMessage(data))
     }
     socket.onerror = () => {
       /* the close that follows carries the answer */
@@ -618,6 +675,9 @@ export function startGeminiLiveStream(
   let idleTimer: ReturnType<typeof setTimeout> | null = null
   let buffered: Uint8Array[] = []
   let bufferedBytes = 0
+  /** Frames waiting to be read, in arrival order (a Blob read is async). */
+  const inbox: { data: unknown; sock: LiveSocket }[] = []
+  let draining = false
 
   /** The speech segment in progress: what the other person is saying now. */
   let inputText = ''
@@ -685,7 +745,12 @@ export function startGeminiLiveStream(
       sendSetup()
     }
     sock.onmessage = (ev) => {
-      if (socket === sock) onData(ev?.data)
+      // A frame that needs no await (the normal ArrayBuffer case) is handled in
+      // this same tick; only a Blob read suspends, and the queue keeps order.
+      inbox.push({ data: ev?.data, sock })
+      if (draining) return
+      draining = true
+      void drainInbox()
     }
     sock.onerror = () => {
       /* onclose follows and carries the decision */
@@ -871,8 +936,22 @@ export function startGeminiLiveStream(
     }
   }
 
-  function onData(data: unknown): void {
-    const ev = parseLiveMessage(data)
+  /** Reads queued frames in order; a Blob frame suspends only its own turn. */
+  async function drainInbox(): Promise<void> {
+    try {
+      while (inbox.length) {
+        const { data, sock } = inbox.shift()!
+        const ev = parseLiveMessage(isBlobData(data) ? await liveFrameData(data) : data)
+        // The socket was replaced or closed while the frame was being read.
+        if (socket !== sock) continue
+        onData(ev)
+      }
+    } finally {
+      draining = false
+    }
+  }
+
+  function onData(ev: LiveServerEvent | null): void {
     if (!ev) return
     if (ev.kind === 'setup') {
       ready = true

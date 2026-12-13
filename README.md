@@ -10,6 +10,9 @@ Even Realities G2 안경용 웹앱(Even Hub 플러그인)입니다.
 **1.3.8**은 **안경테 스크롤**을 넣었습니다: 지나간 자막과 긴 사진 번역을 안경테를 앞뒤로 쓸어 되짚어 볼 수 있습니다.
 **1.3.9**는 번역 엔진에 **`Gemini 4 Live (실시간 통역)`** 을 더했습니다 — 삼성·젠틀몬스터 안경이 쓰는 구글 `gemini-4-live-translate` 와 같은 실시간 통역 엔진입니다.
 **1.3.10**은 그 엔진의 `setup`을 구글 문서 그대로(`inputAudioTranscription: {}`) 맞추고, **키 확인이 어느 단계에서 멈췄는지** 두 가지 문구로 나눠 보여 줍니다.
+**1.3.11**은 구글이 **바이너리(UTF-8) WebSocket 프레임**으로 보내는 응답을 제대로 읽도록 고쳤습니다 — 정상 키인데도 `Gemini 4 Live` 키 확인이 "설정(setupComplete) 응답이 없습니다"로 끝나고 실시간 통역 자막이 비어 있던 원인입니다.
+
+- **Gemini 4 Live 응답을 ArrayBuffer로 받기(1.3.11)**: 구글 Live API는 `{"setupComplete": {}}`·자막·음성을 **텍스트가 아닌 UTF-8 바이너리 프레임**으로 보냅니다. 브라우저 웹소켓은 `binaryType`을 정하지 않으면 그 프레임을 **`Blob`** 으로 넘기는데, 1.3.10까지는 `Blob`을 문자열로 바꾸지 못해 응답을 **조용히 버렸습니다**. 그래서 키가 멀쩡해도 키 확인이 `setupComplete`를 못 받아 시간 초과로 끝났고, 실제 통역에서도 첫 응답을 놓쳐 자막·음성이 늦거나 비었습니다. 이제 ① 연결을 만들 때(`browserLiveSocket`)와 ② 키 확인 소켓(`checkGeminiLiveKey`) 모두 `binaryType = 'arraybuffer'`로 열고, ③ 그래도 `Blob`이 오는 환경을 위해 `Blob.arrayBuffer()`로 읽어 처리하는 안전장치를 두었습니다(도착 순서 유지). 테스트에도 `ArrayBuffer`·`Blob` 두 형태의 `setupComplete`와 `Blob` 오류 프레임, `binaryType` 설정을 넣었습니다.
 
 - **Gemini 4 Live 키 확인 단계 구분(1.3.10)**: 1.3.9는 상대 언어를 골랐을 때 `inputAudioTranscription` 안에 `languageCodes` 힌트를 넣어 보냈는데, 이는 공식 `setup`에 없는 필드입니다. 1.3.10은 언어를 골라도 **`inputAudioTranscription: {}`** 로 고정해 문서와 똑같이 보냅니다(모델이 들은 언어를 스스로 알아듣고, 번역 방향은 언제나 한국어). 그리고 `Gemini 4 Live`의 **키 확인**이 멈출 때 어디서 멈췄는지 나눠 알려 줍니다 — ① 서버 연결(WebSocket)이 열리기 전에 끝나면 **"Gemini Live 서버 연결(WebSocket) 시간이 초과됐습니다. 네트워크/VPN 상태를 확인하세요."**, ② 연결은 열렸는데 설정 응답이 없으면 **"Gemini Live 연결은 열렸지만 설정(setupComplete) 응답이 없습니다."** 그래서 VPN·차단이 문제인지 키·모델이 문제인지 화면에서 바로 구분됩니다.
 

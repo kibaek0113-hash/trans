@@ -11,6 +11,7 @@ import {
   MINE_FLUSH_MS,
   OUTPUT_IDLE_FLUSH_MS,
   base64ToBytes,
+  browserLiveSocket,
   buildLiveSetup,
   buildLiveUrl,
   bytesToBase64,
@@ -102,6 +103,17 @@ function handlers() {
     onBusy: vi.fn(),
   }
   return h as unknown as StreamHandlers & typeof h
+}
+
+/** The Live API's frames are UTF-8 bytes, not the JSON string a test usually sends. */
+function jsonBytes(payload: unknown): ArrayBuffer {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload))
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+}
+
+/** The stream reads frames through an async queue; let it drain. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 function fakeSink(): LiveAudioSink & { chunks: Int16Array[]; stops: number } {
@@ -303,6 +315,32 @@ describe('startGeminiLiveStream', () => {
     // The last subtitle of the turn replaced its own provisional line.
     expect(key).toBe(first[1])
     expect(h.onStatus).toHaveBeenCalledWith('live')
+    stream.close()
+  })
+
+  it('reads Blob frames when a host ignores binaryType (1.3.11)', async () => {
+    const { stream, socket, h } = start()
+    expect(socket.binaryType).toBe('arraybuffer')
+    socket.open()
+    // The browser's default (`blob`) or a proxy handing a Blob over anyway.
+    socket.onmessage?.({ data: new Blob([JSON.stringify({ setupComplete: {} })]) })
+    await settle()
+    expect(h.onStatus).toHaveBeenCalledWith('live')
+
+    socket.onmessage?.({
+      data: new Blob([
+        JSON.stringify({
+          serverContent: {
+            interimInputTranscription: { text: 'Xin chào' },
+            outputTranscription: { text: '안녕하세요' },
+            turnComplete: true,
+          },
+        }),
+      ]),
+    })
+    await settle()
+    expect(h.onFinal).toHaveBeenCalledTimes(1)
+    expect(h.onFinal.mock.calls[0][0].translation).toBe('안녕하세요')
     stream.close()
   })
 
@@ -532,6 +570,57 @@ describe('startGeminiLiveStream', () => {
 })
 
 describe('checkGeminiLiveKey', () => {
+  it('asks the real WebSocket for ArrayBuffer frames (1.3.11)', () => {
+    // The browser default is 'blob', which textOf cannot read; the factory must
+    // switch it before the setup answer can arrive.
+    class FakeWebSocket {
+      binaryType = 'blob'
+      constructor(readonly url: string) {}
+    }
+    const g = globalThis as { WebSocket?: unknown }
+    const before = g.WebSocket
+    g.WebSocket = FakeWebSocket
+    try {
+      const ws = browserLiveSocket('wss://example.test/ws') as unknown as {
+        url: string
+        binaryType: string
+      }
+      expect(ws.url).toBe('wss://example.test/ws')
+      expect(ws.binaryType).toBe('arraybuffer')
+    } finally {
+      g.WebSocket = before
+    }
+  })
+
+  it('sets binaryType on the check socket and reads an ArrayBuffer setupComplete (1.3.11)', async () => {
+    const { sockets, make } = factoryOf()
+    const p = checkGeminiLiveKey('AIza_live', make, 1000)
+    const s = sockets[0]!
+    expect(s.binaryType).toBe('arraybuffer')
+    s.open()
+    s.onmessage?.({ data: jsonBytes({ setupComplete: {} }) })
+    await expect(p).resolves.toContain('실시간 통역')
+    expect(s.closedWith).toBe(1000)
+  })
+
+  it('still reads a Blob setupComplete when the host ignores binaryType (1.3.11)', async () => {
+    const { sockets, make } = factoryOf()
+    const p = checkGeminiLiveKey('AIza_live', make, 1000)
+    const s = sockets[0]!
+    s.open()
+    s.onmessage?.({ data: new Blob([JSON.stringify({ setupComplete: {} })]) })
+    await expect(p).resolves.toContain('실시간 통역')
+  })
+
+  it('reads a Google error that arrives as a Blob frame (1.3.11)', async () => {
+    const { sockets, make } = factoryOf()
+    const p = checkGeminiLiveKey('AIza_live', make, 1000)
+    const s = sockets[0]!
+    s.open()
+    s.onmessage?.({ data: jsonBytes({ error: { code: 429, message: 'quota exceeded' } }) })
+    await expect(p).rejects.toThrow(/무료 한도|Groq·Deepgram/)
+  })
+
   it('resolves when the Live session finishes setup', async () => {
     const { sockets, make } = factoryOf()
     const p = checkGeminiLiveKey('AIza_live', make, 1000)
