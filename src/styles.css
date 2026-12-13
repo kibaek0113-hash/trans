@@ -518,8 +518,11 @@ input[type='range'] {
 
 #lens-preview .lens-body {
   white-space: pre-wrap;
-  flex: 1;
-  overflow: hidden;
+  /* 1.3.8: the body is as tall as the real container (set inline by the
+     preview), and the rest of the recent transcript scrolls inside it. */
+  flex: 0 0 auto;
+  overflow-y: auto;
+  scrollbar-width: none;
 }
 
 #big-view {

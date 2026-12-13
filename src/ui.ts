@@ -560,9 +560,10 @@ export function setDisplayOptions(s: Settings): void {
   $('#density-full').setAttribute('aria-selected', String(s.lensDensity === 'full'))
   const name = isAuto(s.targetLang) ? '상대 언어' : languageName(s.targetLang)
   $('#density-note').textContent =
-    s.lensDensity === 'full'
-      ? `안경에 9줄까지 남깁니다. 앞에 한 말까지 함께 보입니다.${s.showReplies ? ' 추천 답장 줄도 함께 나옵니다.' : ''}`
-      : `안경에 최근 4줄만 나옵니다. 두 줄 자막이면 ${name} 최근 1~2문장만 보여, 걷다가도 한눈에 들어옵니다.`
+    (s.lensDensity === 'full'
+      ? '안경에 9줄이 보입니다. 새 자막이 맨 위에 뜨고, 안경테를 앞뒤로 쓸면 그 아래로 지난 말까지 내려가 볼 수 있습니다(최근 약 950자).'
+      : `안경에 4줄이 보입니다. 새 자막이 맨 위에 뜨고, 안경테를 앞뒤로 쓸면 그 아래로 지난 말까지 내려가 볼 수 있습니다(최근 약 950자). 두 줄 자막이면 ${name} 최근 1~2문장이 한눈에 들어옵니다.`) +
+    (s.showReplies ? ' 추천 답장 줄도 함께 나옵니다.' : '')
   $('#krw-note').textContent = s.showKrw ? rateNote() : '가격 옆에 원화를 붙이지 않습니다.'
   $('#reply-help').textContent = s.showReplies
     ? `${name}로 짧은 답장 2개를 만들어 그 말풍선 아래에 한글 발음과 뜻과 함께 보여줍니다. 요청은 키가 저장된 Groq(또는 Gemini)로 한 번 갑니다.`

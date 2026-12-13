@@ -28,7 +28,16 @@ export const STATUS_NAME = 'status'
 export const BODY_ID = 2
 export const BODY_NAME = 'body'
 
-export type GlassesInput = 'tap' | 'doubleTap' | 'foregroundExit' | 'foregroundEnter'
+/** Lines the body can hold when it uses the whole area under the status bar. */
+export const LENS_LINES_MAX = Math.floor((LENS_H - STATUS_H - 2 * PAD) / LINE_H)
+
+export type GlassesInput =
+  | 'tap'
+  | 'doubleTap'
+  | 'scrollUp'
+  | 'scrollDown'
+  | 'foregroundExit'
+  | 'foregroundEnter'
 
 /** Result of opening a microphone, including which route actually works. */
 export interface MicStart {
@@ -43,7 +52,7 @@ export interface Glasses {
   readonly isReal: boolean
   getItem(key: string): Promise<string>
   setItem(key: string, value: string): Promise<void>
-  createPage(status: string, body: string): Promise<boolean>
+  createPage(status: string, body: string, lines?: number): Promise<boolean>
   setStatus(text: string): Promise<void>
   setBody(text: string): Promise<void>
   startMic(source: MicSource): Promise<MicStart>
@@ -53,15 +62,23 @@ export interface Glasses {
   exit(): Promise<void>
 }
 
-/** Body area: below the one-line status bar. */
-export function bodyGeometry() {
-  const height = LENS_H - STATUS_H
+/**
+ * Body area: below the one-line status bar.
+ *
+ * 1.3.8: `lines` is the height of the body in lines — the G2 only scrolls a
+ * `TextContainer` whose content overflows it, so a short lens (4 lines) makes
+ * the same recent transcript scrollable inside a smaller window instead of
+ * filling the whole lens. Omitted: the whole area (9 lines).
+ */
+export function bodyGeometry(lines = LENS_LINES_MAX) {
+  const want = Number.isFinite(lines) ? Math.max(1, Math.floor(lines)) : LENS_LINES_MAX
+  const maxLines = Math.min(want, LENS_LINES_MAX)
   return {
     y: STATUS_H,
     width: LENS_W,
-    height,
+    height: maxLines * LINE_H + 2 * PAD,
     maxWidth: LENS_W - 2 * PAD - 8,
-    maxLines: Math.floor((height - 2 * PAD) / LINE_H),
+    maxLines,
   }
 }
 
@@ -111,8 +128,8 @@ function makeQueue() {
   }
 }
 
-function pageLayout(status: string, body: string) {
-  const g = bodyGeometry()
+function pageLayout(status: string, body: string, lines = LENS_LINES_MAX) {
+  const g = bodyGeometry(lines)
   return {
     containerTotalNum: 2,
     textObject: [
@@ -148,6 +165,12 @@ function pageLayout(status: string, body: string) {
 
 function classify(eventType: OsEventTypeList | undefined, present: boolean): GlassesInput | null {
   if (!present) return null
+  // 1.3.8: a temple swipe arrives as a SCROLL boundary event on the text
+  // container (or as a system event). The firmware scrolls the overflowing
+  // body itself; the app only learns that the wearer is reading (main.ts
+  // restarts the clock that blanks the lens).
+  if (eventType === OsEventTypeList.SCROLL_TOP_EVENT) return 'scrollUp'
+  if (eventType === OsEventTypeList.SCROLL_BOTTOM_EVENT) return 'scrollDown'
   // On hardware a plain tap can arrive with eventType undefined (CLICK_EVENT = 0).
   if (eventType === undefined || eventType === OsEventTypeList.CLICK_EVENT) return 'tap'
   if (eventType === OsEventTypeList.DOUBLE_CLICK_EVENT) return 'doubleTap'
@@ -155,6 +178,9 @@ function classify(eventType: OsEventTypeList | undefined, present: boolean): Gla
   if (eventType === OsEventTypeList.FOREGROUND_ENTER_EVENT) return 'foregroundEnter'
   return null
 }
+
+/** The same mapping, named for tests. */
+export const classifyInput = classify
 
 export class RealGlasses implements Glasses {
   readonly isReal = true
@@ -203,8 +229,8 @@ export class RealGlasses implements Glasses {
     await this.bridge.setLocalStorage(key, value)
   }
 
-  async createPage(status: string, body: string) {
-    const layout = pageLayout(status, body)
+  async createPage(status: string, body: string, lines = LENS_LINES_MAX) {
+    const layout = pageLayout(status, body, lines)
     if (this.created) {
       return this.serial('rebuild', () => this.bridge.rebuildPageContainer(new RebuildPageContainer(layout)))
     }
@@ -346,6 +372,9 @@ class PreviewGlasses implements Glasses {
   private stopAudio: (() => void) | null = null
   private status = ''
   private body = ''
+  private lines = LENS_LINES_MAX
+  /** The preview element takes one set of listeners, however often it rebuilds. */
+  private bound = false
 
   async getItem(key: string) {
     try {
@@ -363,13 +392,21 @@ class PreviewGlasses implements Glasses {
     }
   }
 
-  async createPage(status: string, body: string) {
+  async createPage(status: string, body: string, lines = LENS_LINES_MAX) {
     this.status = status
     this.body = body
+    this.lines = lines
     this.draw()
+    if (this.bound) return true
+    this.bound = true
     const lens = document.getElementById('lens-preview')
     lens?.addEventListener('click', () => this.inputCbs.forEach((cb) => cb('tap')))
     lens?.addEventListener('dblclick', () => this.inputCbs.forEach((cb) => cb('doubleTap')))
+    // A wheel over the preview stands in for a temple swipe on the glasses.
+    lens?.addEventListener('wheel', (e) => {
+      const input: GlassesInput = e.deltaY < 0 ? 'scrollUp' : 'scrollDown'
+      for (const cb of this.inputCbs) cb(input)
+    })
     return true
   }
 
@@ -385,9 +422,14 @@ class PreviewGlasses implements Glasses {
 
   private draw() {
     const s = document.querySelector('#lens-preview .lens-status')
-    const b = document.querySelector('#lens-preview .lens-body')
+    const b = document.querySelector('#lens-preview .lens-body') as HTMLElement | null
     if (s) s.textContent = this.status
-    if (b) b.textContent = this.body
+    if (b) {
+      b.textContent = this.body
+      // The real body container is only `lines` tall, so the preview is too:
+      // one wheel notch scrolls the same recent transcript the temple would.
+      b.style.height = `${(this.lines / LENS_LINES_MAX) * 88}%`
+    }
   }
 
   async startMic(): Promise<MicStart> {

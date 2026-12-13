@@ -566,12 +566,12 @@ describe('phone screen', () => {
     const { handlers } = mount()
     expect(document.querySelector('#density-compact')?.getAttribute('aria-selected')).toBe('true')
     expect(document.querySelector('#density-full')?.getAttribute('aria-selected')).toBe('false')
-    expect(document.querySelector('#density-note')?.textContent).toContain('최근 4줄')
+    expect(document.querySelector('#density-note')?.textContent).toContain('4줄이 보입니다')
 
     document.querySelector<HTMLButtonElement>('#density-full')!.click()
     expect(handlers.onDisplay).toHaveBeenCalledWith(expect.objectContaining({ lensDensity: 'full' }))
     expect(document.querySelector('#density-full')?.getAttribute('aria-selected')).toBe('true')
-    expect(document.querySelector('#density-note')?.textContent).toContain('9줄')
+    expect(document.querySelector('#density-note')?.textContent).toContain('9줄이 보입니다')
 
     document.querySelector<HTMLButtonElement>('#density-compact')!.click()
     expect(handlers.onDisplay).toHaveBeenLastCalledWith(

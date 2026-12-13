@@ -14,7 +14,7 @@ import { bodyGeometry, connectGlasses } from './glasses'
 import type { GeminiResult } from './gemini'
 import { koreanTarget, suggestedChatModel } from './groq'
 import { isAuto } from './languages'
-import { lensMaxLines, renderLens } from './lens'
+import { LENS_TEXT_MAX, clampLensText, lensMaxLines, renderLens } from './lens'
 import { photoToDataUrl } from './photo'
 import {
   RELAY_ARM_SECONDS,
@@ -106,7 +106,6 @@ function persist(s: Settings) {
 let settings: Settings = await loadSettings()
 
 const transcript = new Transcript()
-const geo = bodyGeometry()
 let stream: TranslationStream | null = null
 let paused = false
 let micOn = false
@@ -115,6 +114,18 @@ let micStartedAt = 0
 let lensStatus = ''
 let lensBody = ''
 let pendingCount = 0
+/** Lines the body container is currently built for (1.3.8). */
+let pageLines = lensMaxLines(settings.lensDensity)
+
+/**
+ * The lens body area for the chosen density. 1.3.8: the height is the wearer's
+ * choice of a 4-line or a 9-line window, not the whole area under the status
+ * bar, because a shorter window keeps the newest 4 lines airy while the recent
+ * conversation still sits below it for a temple swipe.
+ */
+function lensGeo() {
+  return bodyGeometry(lensMaxLines(settings.lensDensity))
+}
 
 // ── Lens ────────────────────────────────────────────────────────────────────
 async function showLensStatus(text: string) {
@@ -141,13 +152,15 @@ async function renderNow() {
   const list = transcript.view()
   renderConversation(list, settings)
   // The lens draws Korean, plus the original when its script is on the lens
-  // font (see lens.ts). 1.3.5: the density switch decides how many lines the
-  // lens gets — the short window is the default, because too much text at once
-  // was the wearer's complaint.
+  // font (see lens.ts). 1.3.8: the body carries the recent conversation (up to
+  // LENS_TEXT_MAX characters, newest line first) instead of one screenful, so
+  // the G2 firmware itself scrolls it on a temple swipe.
+  const geo = lensGeo()
   const body =
     renderLens(list, {
       maxWidth: geo.maxWidth,
-      maxLines: lensMaxLines(settings.lensDensity, geo.maxLines),
+      maxLines: geo.maxLines,
+      maxChars: LENS_TEXT_MAX,
       showMine: settings.showMineOnLens,
       bilingual: settings.bilingualLens,
       order: settings.lensOrder,
@@ -155,7 +168,13 @@ async function renderNow() {
       reply: settings.showReplies ? latestReply() : null,
       measure: getTextWidth,
     }) || DEFAULT_BODY
-  if (body !== lensBody) {
+  // A different density means a different body height, and a container's height
+  // is fixed when the page is built: rebuild the page once, with this body.
+  if (geo.maxLines !== pageLines) {
+    pageLines = geo.maxLines
+    lensBody = body
+    await glasses.createPage(lensStatus, body, pageLines)
+  } else if (body !== lensBody) {
     lensBody = body
     await glasses.setBody(body)
   }
@@ -204,6 +223,18 @@ function noteLensText(body: string): void {
   lensTimer = setTimeout(() => void autoClearLens(), sec * 1000)
   // A pending timer must not hold a test run (or a closing app) open.
   ;(lensTimer as unknown as { unref?: () => void }).unref?.()
+}
+
+/**
+ * A temple swipe while the lens is showing something (1.3.8). The firmware has
+ * already moved the overflowing body, so nothing is rewritten here — that would
+ * put the body back at its first line. All it does is say the wearer is still
+ * reading, which restarts the clock that blanks the lens.
+ */
+function touchLensTimer(): void {
+  if (lensCleared) return
+  if (!lensBody.trim() || lensBody === DEFAULT_BODY) return
+  noteLensText(lensBody)
 }
 
 async function autoClearLens(): Promise<void> {
@@ -693,10 +724,10 @@ function summarizeNow(): void {
     })
 }
 
-/** Puts the summary itself on the lens, within the chosen line window. */
+/** Puts the summary itself on the lens: whole, so a long one scrolls (1.3.8). */
 function showSummaryOnLens(): void {
   if (!lastSummary.length) return
-  const body = lastSummary.slice(0, lensMaxLines(settings.lensDensity, geo.maxLines)).join('\n')
+  const body = clampLensText(lastSummary.join('\n'), LENS_TEXT_MAX)
   lensBody = body
   void glasses.setBody(body)
   void showLensStatus('요약 · 탭하면 대화로')
@@ -710,9 +741,10 @@ async function translatePhotoNow(dataUrl: string): Promise<boolean> {
   setPhotoStatus('번역 중…', 'busy')
   try {
     const r = await translatePhoto(dataUrl, settings)
-    // Korean only on the lens: a menu of eight items plus its Vietnamese
-    // original would not fit, and the Korean is what the wearer reads. The
-    // photo card under the button keeps the Vietnamese for reference.
+    // Korean only on the lens, and all of it: 1.3.8 sends the whole translation
+    // (up to LENS_TEXT_MAX characters) as one body, so a long menu is read by
+    // scrolling the lens instead of being cut at the screenful. The photo card
+    // under the button keeps the original for reference.
     transcript.add(settings.targetLang === 'auto' ? 'auto' : settings.targetLang, '', r.korean)
     showPhotoResult(r.source, r.korean)
     setPhotoStatus(`${r.provider === 'groq' ? 'Groq' : 'Gemini'} · 완료`, 'ok')
@@ -969,6 +1001,11 @@ glasses.onInput((input) => {
     // phone is in the pocket and this is the only control left.
     if (relayTimer) void extendRelayWait()
     else void togglePause()
+  } else if (input === 'scrollUp' || input === 'scrollDown') {
+    // 1.3.8: the G2 firmware scrolls the overflowing body itself, so this only
+    // restarts the blanking clock — rewriting the body here would jump the
+    // wearer back to the newest line.
+    touchLensTimer()
   } else if (input === 'doubleTap') {
     // 1.3.6: two taps are 정지 (the narration is in the earphones and the phone
     // is out of reach), locally or by posting `__STOP__` to MacroDroid. It used
@@ -1147,7 +1184,7 @@ mountUi(settings, glasses.isReal, {
 })
 
 // The glasses page must exist before the glasses mic can be opened.
-const created = await glasses.createPage('준비 중…', DEFAULT_BODY)
+const created = await glasses.createPage('준비 중…', DEFAULT_BODY, pageLines)
 if (!created) setStatus('error', '안경 화면을 만들지 못했습니다. 안경 연결을 확인하세요.')
 await renderNow()
 await start()

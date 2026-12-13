@@ -3,8 +3,10 @@ import { getAdvW, getTextWidth } from '@evenrealities/pretext'
 import {
   COMPACT_LINES,
   FULL_LINES,
+  LENS_TEXT_MAX,
   MINE_PREFIX,
   REPLY_PREFIX,
+  clampLensText,
   lensMaxLines,
   renderLens,
   sanitizeLatin,
@@ -214,6 +216,122 @@ describe('lens density (1.3.5)', () => {
       'Bao nhiêu tiền?\n얼마예요?',
     )
     expect(renderLens(t.view(), { ...both, reply: null })).toBe('Bao nhiêu tiền?\n얼마예요?')
+  })
+})
+
+describe('scrollable lens (1.3.8)', () => {
+  // The G2 draws a text container from its first line and scrolls whatever is
+  // below the container, so the body carries the recent conversation with the
+  // newest sentence first and the past underneath it.
+  const scroll = { ...opts, maxChars: LENS_TEXT_MAX }
+  const scrollBoth = { ...both, maxChars: LENS_TEXT_MAX }
+
+  it('keeps the newest sentence on the first line, the past below it', () => {
+    const t = new Transcript()
+    for (let i = 1; i <= 5; i++) t.add('vi', `cau ${i}`, `문장${i}`)
+    expect(renderLens(t.view(), scroll)).toBe('문장5\n문장4\n문장3\n문장2\n문장1')
+  })
+
+  it('keeps a bilingual pair together when it turns the body around', () => {
+    const t = new Transcript()
+    for (let i = 1; i <= 3; i++) t.add('vi', `Bao nhiêu ${i}`, `얼마예요 ${i}?`)
+    // Newest pair first, each pair still 원문 위 · 한국어 아래.
+    expect(renderLens(t.view(), scrollBoth)).toBe(
+      'Bao nhiêu 3\n얼마예요 3?\nBao nhiêu 2\n얼마예요 2?\nBao nhiêu 1\n얼마예요 1?',
+    )
+  })
+
+  it('drops the oldest sentence whole once the character budget is used up', () => {
+    const t = new Transcript()
+    for (let i = 1; i <= 8; i++) t.add('vi', `cau ${i}`, `문장${i}`)
+    // Eight 3-character sentences with newlines: five of them fit in 20.
+    expect(renderLens(t.view(), { ...scroll, maxChars: 20 })).toBe(
+      '문장8\n문장7\n문장6\n문장5\n문장4',
+    )
+    // Never half a sentence at the bottom: the next one is left out entirely.
+    expect(renderLens(t.view(), { ...scroll, maxChars: 20 })).not.toContain('문장3')
+  })
+
+  it('keeps the newest sentence even when it alone fills the budget', () => {
+    const t = new Transcript()
+    t.add('vi', 'cau cu', '지난 말')
+    t.setLive('u2', 'vi', 'Bao nhiêu', '아주 긴 문장이라서 예산을 혼자 다 씁니다')
+    const body = renderLens(t.view(), { ...scroll, maxChars: 20 })
+    expect(body.startsWith('아주 긴 문장')).toBe(true)
+    // The sentence being spoken wins the budget over everything already said.
+    expect(body).not.toContain('지난 말')
+  })
+
+  it('keeps the whole body within the TextContainer limit', () => {
+    const t = new Transcript()
+    // A photo translation can be far longer than one screen.
+    t.add('vi', '', '가'.repeat(1200))
+    const body = renderLens(t.view(), scroll)
+    expect(LENS_TEXT_MAX).toBe(950)
+    expect(body.length).toBeLessThanOrEqual(LENS_TEXT_MAX)
+    expect(body.endsWith('…')).toBe(true)
+    // The cut takes the oldest tail, never the newest line.
+    expect(body.startsWith('가'.repeat(10))).toBe(true)
+  })
+
+  it('carries a long photo translation whole, top down, so it can be scrolled', () => {
+    const t = new Transcript()
+    const korean = Array.from({ length: 30 }, (_, i) => `메뉴${i + 1}`).join('\n')
+    t.add('vi', '', korean)
+    const body = renderLens(t.view(), scroll)
+    const lines = body.split('\n')
+    expect(lines).toHaveLength(30)
+    expect(lines[0]).toBe('메뉴1')
+    expect(lines[29]).toBe('메뉴30')
+    // Far taller than the 9-line lens: that overflow is what the firmware scrolls.
+    expect(lines.length).toBeGreaterThan(FULL_LINES)
+  })
+
+  it('puts the reply hint under the newest sentence, where the eye is', () => {
+    const t = new Transcript()
+    t.add('vi', 'Bao nhiêu tiền?', '얼마예요?')
+    t.add('vi', 'Đắt quá', '너무 비싸요')
+    const body = renderLens(t.view(), { ...scrollBoth, reply: { text: 'Cảm ơn', pron: '깜 언' } })
+    expect(body.split('\n')[2]).toBe(`${REPLY_PREFIX}Cảm ơn (깜 언)`)
+  })
+
+  it('still marks a sentence that is only being spoken', () => {
+    const t = new Transcript()
+    t.setLive('u1', 'vi', 'Bao nhiêu', '')
+    expect(renderLens(t.view(), scroll)).toBe('…')
+    t.commit('u1', 'vi', 'Bao nhiêu tiền?', '얼마예요?')
+    expect(renderLens(t.view(), scroll)).toBe('얼마예요?')
+  })
+
+  it('behaves as the short lens when no history is asked for', () => {
+    const t = new Transcript()
+    for (let i = 1; i <= 5; i++) t.add('vi', `cau ${i}`, `문장${i}`)
+    // maxChars 0 / absent is the pre-1.3.8 window: newest lines, reading order.
+    expect(renderLens(t.view(), { ...opts, maxChars: 0 })).toBe('문장3\n문장4\n문장5')
+    expect(renderLens(t.view(), opts)).toBe('문장3\n문장4\n문장5')
+  })
+})
+
+describe('clampLensText (1.3.8)', () => {
+  it('leaves a body that fits the limit alone', () => {
+    expect(clampLensText('문장1\n문장2')).toBe('문장1\n문장2')
+    expect(clampLensText('가'.repeat(950))).toHaveLength(950)
+  })
+
+  it('cuts at a line break and marks the cut', () => {
+    const text = Array.from({ length: 200 }, () => '가나다라마').join('\n')
+    const out = clampLensText(text, 100)
+    expect(out.length).toBeLessThanOrEqual(100)
+    expect(out.endsWith('…')).toBe(true)
+    const lines = out.split('\n')
+    // Every line but the last is complete; the last one carries the mark.
+    for (const line of lines.slice(0, -1)) expect(line).toBe('가나다라마')
+    expect(lines[lines.length - 1]).toBe('가나다라마…')
+  })
+
+  it('cuts a single over-long line by character', () => {
+    const out = clampLensText('가'.repeat(300), 100)
+    expect(out).toBe(`${'가'.repeat(99)}…`)
   })
 })
 

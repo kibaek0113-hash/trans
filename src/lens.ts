@@ -44,7 +44,7 @@ export const NOISE_LANG = 'other'
 export interface LensOptions {
   /** Pixel width available for text. */
   maxWidth: number
-  /** Number of lines that fit on the lens. */
+  /** Number of lines the lens shows at once (the body container's height). */
   maxLines: number
   /** Also print what I said (Korean) on the lens. */
   showMine: boolean
@@ -54,10 +54,25 @@ export interface LensOptions {
   order?: LensOrder
   /** The language the other person speaks: decides if its own script may go up. */
   targetLang?: string
-  /** 💬 The newest reply suggestion, one line at the bottom (showReplies). */
+  /** 💬 The newest reply suggestion, under the newest sentence (showReplies). */
   reply?: { text: string; pron: string } | null
+  /**
+   * 1.3.8: how many characters of the conversation the body may carry (0 or
+   * absent = only what fits the screen). Above that many lines the G2 firmware
+   * draws the body from its first line and scrolls the rest on a temple swipe
+   * (`SCROLL_TOP_EVENT` / `SCROLL_BOTTOM_EVENT`), so the newest sentence has to
+   * be line one and the past sits below it — see lensBody.
+   */
+  maxChars?: number
   measure: (text: string) => number
 }
+
+/**
+ * The most characters one lens body may carry. `TextContainerUpgrade` accepts
+ * 2000 and `CreateStartUpPageContainer` 1000 (the same body is used for both),
+ * so a body kept under 950 is safe on either path.
+ */
+export const LENS_TEXT_MAX = 950
 
 export const MINE_PREFIX = '나: '
 export const REPLY_PREFIX = '답: '
@@ -99,10 +114,6 @@ export function sanitizeLatin(text: string): string {
 /** @deprecated 1.3.3 name for sanitizeLatin, kept for older call sites. */
 export const sanitizeVietnamese = sanitizeLatin
 
-interface Entry {
-  text: string
-}
-
 interface Pair {
   original: string
   ko: string
@@ -122,48 +133,37 @@ interface EntryOptions {
   originalSafe: boolean
 }
 
-function entries(list: Utterance[], o: EntryOptions): Entry[] {
-  const out: Entry[] = []
-  for (const u of list) {
-    if (u.lang === MY_LANG) {
-      if (!o.showMine) continue
-      const mine = sanitizeLensText(u.original)
-      if (!mine) continue
-      if (!o.bilingual) {
-        out.push({ text: MINE_PREFIX + mine })
-        continue
-      }
-      // My Korean and the translation the other person hears. If that language
-      // cannot be drawn, only my Korean goes up (the phone shows both).
-      const other = o.originalSafe ? sanitizeLatin(u.translation) : ''
-      const lines = pairLines({ original: other, ko: MINE_PREFIX + mine }, o.order)
-      for (const text of lines) out.push({ text })
-      continue
-    }
-    if (u.lang === NOISE_LANG) continue
-
-    // The other person's speech: Korean is what the wearer reads.
-    const ko = sanitizeLensText(u.translation)
-    const original = o.bilingual && o.originalSafe ? sanitizeLatin(u.original) : ''
-    if (!o.bilingual || !original) {
-      // Still being spoken: show the provisional Korean with a trailing
-      // ellipsis so the wearer knows more is coming.
-      if (!ko) {
-        if (u.live) out.push({ text: WAITING })
-        continue
-      }
-      out.push({ text: u.live ? `${ko} ${WAITING}` : ko })
-      continue
-    }
-    // Only the translation is provisional, so the ellipsis goes on that line.
-    const lines = pairLines({ original, ko: u.live && ko ? `${ko} ${WAITING}` : ko }, o.order)
-    if (!lines.length) {
-      if (u.live) out.push({ text: WAITING })
-      continue
-    }
-    for (const text of lines) out.push({ text })
+/**
+ * One block of lens lines for one utterance, or null when it stays on the
+ * phone. A bilingual pair stays together when the body is turned around for the
+ * scrollable lens (1.3.8).
+ */
+function blockFor(u: Utterance, o: EntryOptions): string[] | null {
+  if (u.lang === MY_LANG) {
+    if (!o.showMine) return null
+    const mine = sanitizeLensText(u.original)
+    if (!mine) return null
+    if (!o.bilingual) return [MINE_PREFIX + mine]
+    // My Korean and the translation the other person hears. If that language
+    // cannot be drawn, only my Korean goes up (the phone shows both).
+    const other = o.originalSafe ? sanitizeLatin(u.translation) : ''
+    return pairLines({ original: other, ko: MINE_PREFIX + mine }, o.order)
   }
-  return out
+  if (u.lang === NOISE_LANG) return null
+
+  // The other person's speech: Korean is what the wearer reads.
+  const ko = sanitizeLensText(u.translation)
+  const original = o.bilingual && o.originalSafe ? sanitizeLatin(u.original) : ''
+  if (!o.bilingual || !original) {
+    // Still being spoken: show the provisional Korean with a trailing
+    // ellipsis so the wearer knows more is coming.
+    if (!ko) return u.live ? [WAITING] : null
+    return [u.live ? `${ko} ${WAITING}` : ko]
+  }
+  // Only the translation is provisional, so the ellipsis goes on that line.
+  const lines = pairLines({ original, ko: u.live && ko ? `${ko} ${WAITING}` : ko }, o.order)
+  if (!lines.length) return u.live ? [WAITING] : null
+  return lines
 }
 
 /** Splits one paragraph into lines no wider than maxWidth. */
@@ -211,23 +211,92 @@ export function replyLine(
   return `${REPLY_PREFIX}${text || pron}`
 }
 
-/** Returns the newest lines that fit on the lens, joined with newlines. */
+/**
+ * Cuts a lens body to `maxChars`, ending the last line with “…”. It cuts the
+ * tail, which on the scrollable lens is the oldest line — the newest sentence
+ * always survives (1.3.8).
+ */
+export function clampLensText(text: string, maxChars = LENS_TEXT_MAX): string {
+  if (text.length <= maxChars) return text
+  const room = Math.max(1, maxChars - 1)
+  const cut = text.slice(0, room)
+  const at = cut.lastIndexOf('\n')
+  // Prefer a whole line; fall back to the raw cut for one very long line.
+  const kept = (at > room / 2 ? cut.slice(0, at) : cut).trimEnd()
+  return `${kept}…`
+}
+
+/**
+ * The body for the scrollable lens: the newest sentence first, the past below
+ * it, up to `budget` characters.
+ *
+ * The G2 draws a text container from its first line and only scrolls content
+ * that overflows the container, so with the whole conversation in one body the
+ * line being spoken has to be line one — the wearer reads there and swipes the
+ * temple to go back through what was said (1.3.8). `maxLines` is the height of
+ * the lens, not a cap on the body: the overflow is exactly what makes the
+ * firmware scroll.
+ */
+function scrollBody(
+  list: Utterance[],
+  entry: EntryOptions,
+  hint: string,
+  opts: LensOptions,
+  budget: number,
+): string {
+  const hintLines = hint ? wrap(hint, opts.maxWidth, opts.measure) : []
+  const out: string[] = []
+  let newest = true
+  // Newest first, and never more of the conversation than the budget: the walk
+  // stops as soon as a whole older sentence would not fit.
+  for (let i = list.length - 1; i >= 0; i--) {
+    const block = blockFor(list[i], entry)
+    if (!block) continue
+    const wrapped: string[] = []
+    for (const text of block) {
+      const clean = text.trim()
+      if (clean) wrapped.push(...wrap(clean, opts.maxWidth, opts.measure))
+    }
+    if (!wrapped.length) continue
+    // The reply hint belongs to the newest sentence, and sits where the wearer
+    // is already looking.
+    const chunk = newest && hintLines.length ? [...wrapped, ...hintLines] : wrapped
+    const size = (out.length ? out.join('\n').length + 1 : 0) + chunk.join('\n').length
+    // The sentence being spoken (or just said) is always kept, however long;
+    // each older one is dropped whole once the budget is used up.
+    if (!newest && size > budget) break
+    out.push(...chunk)
+    newest = false
+  }
+  if (!out.length && hintLines.length) out.push(...hintLines)
+  return clampLensText(out.join('\n'), budget)
+}
+
+/** Returns the lines the lens carries, joined with newlines. */
 export function renderLens(list: Utterance[], opts: LensOptions): string {
   const originalSafe = latinLensSafe(opts.targetLang)
-  const lines: string[] = []
-  for (const e of entries(list, {
+  const entry: EntryOptions = {
     showMine: opts.showMine,
     bilingual: opts.bilingual === true,
     order: opts.order === 'ko-vi' ? 'ko-vi' : 'vi-ko',
     originalSafe,
-  })) {
-    const clean = e.text.trim()
-    if (!clean) continue
-    lines.push(...wrap(clean, opts.maxWidth, opts.measure))
+  }
+  const hint = opts.reply ? replyLine(opts.reply, originalSafe) : ''
+  const budget = Math.max(0, Math.floor(opts.maxChars ?? 0))
+  if (budget > 0) return scrollBody(list, entry, hint, opts, budget)
+  // Short lens (no history): the newest lines that fit, in reading order.
+  const lines: string[] = []
+  for (const u of list) {
+    const block = blockFor(u, entry)
+    if (!block) continue
+    for (const text of block) {
+      const clean = text.trim()
+      if (!clean) continue
+      lines.push(...wrap(clean, opts.maxWidth, opts.measure))
+    }
   }
   // The reply hint sits at the bottom, and is the first thing dropped when the
   // chosen window is already full.
-  const hint = opts.reply ? replyLine(opts.reply, originalSafe) : ''
   if (hint) lines.push(...wrap(hint, opts.maxWidth, opts.measure))
   return lines.slice(-opts.maxLines).join('\n')
 }
