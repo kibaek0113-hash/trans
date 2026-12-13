@@ -52,7 +52,6 @@ const VI_WORDS = new Set(
 
 const COUNTING = new Set(['một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín', 'mười'])
 
-const VI_NAMES = /^(vi|vie|vietnamese|tiếng việt|tieng viet)$/i
 const KO_NAMES = /^(ko|kor|korean|한국어|한국)$/i
 
 export function isNoise(text: string): boolean {
@@ -160,15 +159,24 @@ function isLatinTarget(target: string): boolean {
 
 /**
  * Vietnamese is checked harder than the other Latin languages because it is
- * what this app shipped with: without diacritics, plain ASCII only passes with a
- * word that really is Vietnamese, which is what keeps English out of the lens.
+ * what this app shipped with: without diacritics, plain ASCII only passes when
+ * most of its words really are Vietnamese syllables, which is what keeps
+ * English out of the lens.
+ *
+ * The engine's own language name is no evidence here (1.3.13). Whisper answers
+ * `vietnamese` for whatever it hears once Vietnamese was requested, so room
+ * noise it hallucinated as "Wow, it's a little bit more." used to reach the lens
+ * as the other person's speech. Only the text itself decides now.
  */
-function classifyVietnamese(t: string, apiLang: string): DetectedLang {
+const VI_ASCII_SHARE = 0.5
+
+function classifyVietnamese(t: string): DetectedLang {
   if (looksVietnamese(t)) return 'vi'
-  if (VI_NAMES.test(apiLang)) return 'vi'
   if (/^[\x20-\x7E]+$/.test(t)) {
     const words = t.toLowerCase().match(/[a-z]+/g) ?? []
-    return words.some((w) => VI_WORDS.has(w)) ? 'vi' : 'other'
+    const hits = words.reduce((n, w) => n + (VI_WORDS.has(w) ? 1 : 0), 0)
+    // Two words at least, so a lone "a" or "the" in an English line is not a hit.
+    return words.length >= 2 && hits / words.length >= VI_ASCII_SHARE ? 'vi' : 'other'
   }
   return 'other'
 }
@@ -207,7 +215,7 @@ export function classify(
   }
 
   const target = langEntry(targetLang).code
-  if (target === 'vi') return classifyVietnamese(t, api)
+  if (target === 'vi') return classifyVietnamese(t)
   if (isLatinTarget(target)) {
     if (script === 'latin') return target
     // The engine heard a script the chosen language is not written in.

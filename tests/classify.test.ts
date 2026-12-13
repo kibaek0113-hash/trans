@@ -43,6 +43,30 @@ describe('classify with the Vietnamese default (unchanged behaviour)', () => {
   })
 })
 
+describe('English hallucinated while Vietnamese was requested (1.3.13)', () => {
+  it('drops plain English even when Whisper calls it Vietnamese', () => {
+    // Groq Whisper answers "vietnamese" for anything it hears once `language:
+    // 'vi'` was sent, so noise came through as the other person's speech.
+    expect(classify("Wow, it's a little bit more.", 'vietnamese')).toBe('other')
+    expect(classify("I'm going to go to the next one.", 'vietnamese')).toBe('other')
+    expect(classify('Sure, that sounds good to me.', 'Vietnamese')).toBe('other')
+    expect(classify('Do you have a dog?', 'vi')).toBe('other')
+  })
+
+  it('still lets real Vietnamese through, with or without diacritics', () => {
+    expect(classify('Cái này bao nhiêu tiền?', 'Vietnamese')).toBe('vi')
+    expect(classify('bao nhieu tien', 'vietnamese')).toBe('vi')
+    expect(classify('toi muon mua cai nay', 'Vietnamese')).toBe('vi')
+    expect(classify('khong, cam on', 'vi')).toBe('vi')
+  })
+
+  it('keeps the hallucination off the lens, not only out of the label', () => {
+    expect(usableTranscript("Wow, it's a little bit more.", 0.9, MIN_CONFIDENCE, 'vi')).toBe(false)
+    expect(usableTranscript('Bao nhiêu tiền?', 0.9, MIN_CONFIDENCE, 'vi')).toBe(true)
+    expect(langOf("I'm going to go to the next one.", 'vi')).toBe('other')
+  })
+})
+
 describe('classify with another selected language', () => {
   it('accepts the selected language instead of dropping it', () => {
     // 1.3.3 dropped all of these as "not Vietnamese".
