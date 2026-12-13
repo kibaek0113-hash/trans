@@ -233,7 +233,10 @@ function noteLensText(body: string): void {
  */
 function touchLensTimer(): void {
   if (lensCleared) return
-  if (!lensBody.trim() || lensBody === DEFAULT_BODY) return
+  // The relay wait owns the lens until a photo arrives or it is cancelled; its
+  // lines are not a subtitle and must not start the blanking clock.
+  if (relayTimer) return
+  if (!lensBody.trim() || lensBody === DEFAULT_BODY || lensBody.startsWith('📡')) return
   noteLensText(lensBody)
 }
 
